@@ -1,7 +1,7 @@
 # Baytaar Router Installer (Windows)
 
 `BaytaarInstaller.exe` puts OpenWrt and the Baytaar software (MultiWAN) on a new router and joins it to a website account.
-Download: `https://mikaelbhai.com/router/BaytaarInstaller.exe` (also linked on the website, in **Add a router** and at the
+Download: `https://github.com/mikaelbhai/MultiWAN/releases/download/downloads/BaytaarInstaller.exe` (GitHub Releases; the old website address redirects there) (also linked on the website, in **Add a router** and at the
 bottom of the page). It is not code-signed: Windows shows "unknown publisher" (More info, Run anyway).
 
 ## What it does, step by step
