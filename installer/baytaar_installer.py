@@ -734,7 +734,7 @@ class App(tk.Tk):
                 raise RuntimeError("The install did not start on the router (no progress after 20 s). Nothing was changed; press Install again.")
             time.sleep(2)
         self.log("Installing on the router...")
-        names = ["internet", "packages", "software", "website", "network", "firewall", "dhcp", "wifi", "lines", "mode", "password", "done"]
+        names = ["internet", "packages", "software", "network", "firewall", "dhcp", "wifi", "lines", "mode", "website", "password", "done"]
         words = {"internet": "Checking the router's internet", "packages": "Installing packages (a few minutes)", "software": "Installing the Baytaar software",
                  "website": "Joining your website account", "network": "Network settings (the connection drops here, that is expected)",
                  "firewall": "Firewall", "dhcp": "Addresses and names", "wifi": "Wi-Fi", "lines": "Internet lines and failover",
@@ -769,6 +769,9 @@ class App(tk.Tk):
                 if first in names: self.phase(4 + names.index(first) if first != "done" else 14, words.get(first, first)); self.log(words.get(first, first))
                 if "mode=" in s: self.state_["mode_result"] = [x[5:] for x in s.split("\n") if x.startswith("mode=")][-1]
                 if "website=joined" in s: self.state_["joined"] = True
+                wf = [x[len("website=failed:"):].strip() for x in s.split("\n") if x.startswith("website=failed")]
+                if wf: self.state_["join_reason"] = wf[-1]
+                if "website=retrying" in s: self.state_["join_retrying"] = True
                 if first == "done": break
             time.sleep(3)
         else:
@@ -777,7 +780,7 @@ class App(tk.Tk):
         t1 = time.time()
         while time.time() - t1 < 300 and not port_open(new_ip, 8080): time.sleep(5)
         self.state_["new_ip"] = new_ip
-        self.ui(lambda: (self.next_b.configure(state="normal", text="Next"), self.steps_v.configure(text="Installed.")))
+        self.ui(lambda: (self.next_b.configure(state="normal", text="Next"), self.steps_v.configure(text="Installed."), self.after(1500, lambda: self.show(6))))
 
     def _mwan_env(self, m, g):
         txt = open(res(os.path.join("config", "mwan.env.example")), encoding="utf-8").read().replace("\r\n", "\n")
@@ -814,18 +817,49 @@ class App(tk.Tk):
                       style="Ok.TLabel" if mr.startswith("router2") else "Bad.TLabel", wraplength=540).pack(anchor="w", pady=4)
         ttk.Label(f, text="Panel: http://%s:8080" % ip).pack(anchor="w", pady=4)
         pw = g.get("pw", "")
+        self.pw_kept = not pw
         if pw:
-            box = tk.Frame(f, bg="#f1f5f9"); box.pack(anchor="w", fill="x", pady=6)
-            ttk.Label(box, text=("Router password for the first sign-in (the panel then asks you to choose your own):" if g.get("pw_made")
-                                 else "Router password (keep it):"), background="#f1f5f9").pack(anchor="w", padx=10, pady=(8, 0))
-            row = tk.Frame(box, bg="#f1f5f9"); row.pack(anchor="w", padx=10, pady=(2, 8))
-            tk.Label(row, text=pw, bg="#f1f5f9", fg="#0f172a", font=("Consolas", 15, "bold")).pack(side="left")
-            ttk.Button(row, text="Copy", command=lambda: (self.clipboard_clear(), self.clipboard_append(pw))).pack(side="left", padx=10)
+            box = tk.Frame(f, bg="#fef9c3", highlightthickness=2, highlightbackground="#eab308"); box.pack(anchor="w", fill="x", pady=8)
+            tk.Label(box, text="Your router's admin password: copy it or save it now", bg="#fef9c3", fg="#713f12",
+                     font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=12, pady=(10, 0))
+            tk.Label(box, text=("You sign in to the router's panel with it. At the first sign-in the panel asks you to choose your own."
+                                if g.get("pw_made") else "You sign in to the router's panel with it."),
+                     bg="#fef9c3", fg="#713f12", font=("Segoe UI", 9), wraplength=520, justify="left").pack(anchor="w", padx=12)
+            row = tk.Frame(box, bg="#fef9c3"); row.pack(anchor="w", padx=12, pady=(6, 10))
+            tk.Label(row, text=pw, bg="#fef9c3", fg="#0f172a", font=("Consolas", 18, "bold")).pack(side="left")
+            self.kept_lbl = tk.Label(box, text="", bg="#fef9c3", fg="#047857", font=("Segoe UI", 9))
+            def kept(how):
+                self.pw_kept = True; self.kept_lbl.configure(text=how)
+                self.next_b.configure(state="normal")
+            def copy():
+                self.clipboard_clear(); self.clipboard_append(pw); kept("Copied. Paste it somewhere safe (a note, your password manager).")
+            def save():
+                try:
+                    from tkinter import filedialog
+                    fn = filedialog.asksaveasfilename(title="Save the router password", defaultextension=".txt",
+                                                      initialdir=os.path.join(os.path.expanduser("~"), "Documents"),
+                                                      initialfile="Baytaar router %s.txt" % g.get("name", ""), filetypes=[("Text", "*.txt")])
+                    if not fn: return
+                    with open(fn, "w", encoding="utf-8") as fh:
+                        fh.write("Baytaar router %s\nPanel: http://%s:8080\nAdmin password: %s\nWi-Fi: %s\n" % (g.get("name", ""), ip, pw, g.get("ssid", "")))
+                    kept("Saved to %s" % fn)
+                except Exception as e:
+                    self.kept_lbl.configure(text="Could not save: %s" % e, fg="#b91c1c")
+            ttk.Button(row, text="Copy", command=copy).pack(side="left", padx=(14, 6))
+            ttk.Button(row, text="Save to a file", command=save).pack(side="left")
+            self.kept_lbl.pack(anchor="w", padx=12, pady=(0, 8))
             ttk.Label(f, text="Wi-Fi: %s" % g.get("ssid", ""), style="Sub.TLabel").pack(anchor="w")
         if self.state_.get("site"):
-            ttk.Label(f, text=("It joined your account on %s; it shows up there within about a minute." if self.state_.get("joined") else
-                               "It could not join %s during the install. Open the panel, Remote Access, and connect it there with your key.") % self.state_["site"],
-                      style="Ok.TLabel" if self.state_.get("joined") else "Bad.TLabel", wraplength=540).pack(anchor="w", pady=4)
+            site = self.state_["site"]
+            if self.state_.get("joined"):
+                txt, sty = "It joined your account on %s; it shows up there within about a minute." % site, "Ok.TLabel"
+            elif self.state_.get("join_retrying"):
+                txt, sty = ("It could not join %s yet (%s). It keeps trying by itself every few minutes for 24 hours; "
+                            "usually it shows up on the website within a few minutes." % (site, self.state_.get("join_reason", "no answer"))), "Sub.TLabel"
+            else:
+                txt, sty = ("It could not join %s (%s). Join it from the panel: Remote Access, Show QR code, and scan it with your phone."
+                            % (site, self.state_.get("join_reason", "no answer"))), "Bad.TLabel"
+            ttk.Label(f, text=txt, style=sty, wraplength=540).pack(anchor="w", pady=4)
         ttk.Label(f, text=("Its internet port goes into a LAN port of your main router." if g.get("mode") == "router2" else
                            "Plug each internet line into its port: the main line into the internet port" + (", the second into LAN port 1" if g.get("l2") else "") +
                            (", the third into LAN port 2" if g.get("l3") else "") + "."),
@@ -834,7 +868,7 @@ class App(tk.Tk):
         ttk.Button(b, text="Open the panel", command=lambda: webbrowser.open("http://%s:8080" % ip)).pack(side="left")
         if self.state_.get("site"):
             ttk.Button(b, text="Open the website", command=lambda: webbrowser.open("https://%s/" % self.state_["site"])).pack(side="left", padx=8)
-        self.next_b.configure(text="Close", command=self.destroy)
+        self.next_b.configure(text="Close", command=self.destroy, state="normal" if self.pw_kept else "disabled")
         self.back_b.configure(state="disabled")
 
 if __name__ == "__main__":

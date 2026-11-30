@@ -52,7 +52,7 @@ cn_status() {
 }
 
 cn_join() {
-    local site="$1" key="$2" replace="$3" host ca body resp url p token base rid rname err wlevel
+    local site="$1" key="$2" replace="$3" host ca body resp url p token base rid rname err wlevel rc
     host=$(printf '%s' "$site" | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*$##' | tr 'A-Z' 'a-z')
     valid_host "$host" || { json_error "That does not look like a website name."; return 1; }
     printf '%s' "$key" | grep -qE '^[A-Za-z0-9_-]{16,80}$' || { json_error "That key does not look right."; return 1; }
@@ -64,11 +64,11 @@ cn_join() {
         "$(json_escape "$(uget system.@system[0].hostname)")" \
         "$(json_escape "$(cat /tmp/sysinfo/board_name 2>/dev/null)")" \
         "$(json_escape "$(cat /etc/mwadmin/fw_version 2>/dev/null)")")
-    resp=""
+    resp=""; rc=0
     # the website's folder may be /router/ today or the root later: try both
     for p in router ""; do
         url="https://$host/${p:+$p/}enroll.php"
-        resp=$(curl -s -m 25 --connect-timeout 8 --cacert "$ca" -H 'Content-Type: application/json' -d "$body" "$url" 2>/dev/null)
+        resp=$(curl -s -m 25 --connect-timeout 8 --cacert "$ca" -H 'Content-Type: application/json' -d "$body" "$url" 2>/dev/null); rc=$?
         printf '%s' "$resp" | grep -q '"ok":true' && break
         err=$(printf '%s' "$resp" | jsonfilter -e '@.error' 2>/dev/null)
         [ -n "$err" ] && break              # the website answered and said no: do not try the other path
@@ -76,7 +76,15 @@ cn_join() {
     done
     if ! printf '%s' "$resp" | grep -q '"ok":true'; then
         if [ -n "$err" ]; then json_error "$err"
-        else json_error "Could not reach https://$host/ (no answer from enroll.php). Check the name and that this router has internet."; fi
+        else
+            # say which part failed, so a failed install can be told apart from a wrong key
+            case "$rc" in
+                6)  json_error "Could not look up $host (DNS; curl 6). Does this router have internet?" ;;
+                7|28) json_error "Could not connect to https://$host/ (curl $rc). Does this router have internet?" ;;
+                35|51|58|60|77) json_error "Could not check https://$host/'s certificate (curl $rc). The router's clock says $(date '+%Y-%m-%d %H:%M'); https needs the right time." ;;
+                *)  json_error "Could not reach https://$host/ (no answer from enroll.php, curl $rc). Check the name and that this router has internet." ;;
+            esac
+        fi
         return 1
     fi
     token=$(printf '%s' "$resp" | jsonfilter -e '@.token' 2>/dev/null)
@@ -172,6 +180,29 @@ cn_qr_status() {
     json_ok "$(jstr state "${s%% *}"),$(jstr message "$([ "${s#* }" != "$s" ] && printf '%s' "${s#* }")")"
 }
 
+# ---- A join that could not finish during the install -----------------------------------------------------------------
+# The installer leaves "<site> <key> <until>" in /etc/mwadmin/join_pending when the join failed (no internet time yet,
+# the website briefly away...). The minute loop of events.sh calls this every 5 minutes until it works, the key
+# expires (24 hours), or the router is already joined; the outcome goes into the event log.
+CN_PENDING=/etc/mwadmin/join_pending
+cn_pending() {
+    local site key until msg
+    [ -s "$CN_PENDING" ] || return 0
+    read -r site key until < "$CN_PENDING"
+    if [ -s "$CN_TOKEN" ] || [ "$(date +%s)" -gt "${until:-0}" ]; then rm -f "$CN_PENDING"; return 0; fi
+    msg=$(cn_join "$site" "$key" 2>&1)
+    if printf '%s' "$msg" | grep -q '"ok":true'; then
+        rm -f "$CN_PENDING"
+        sh /usr/lib/mwadmin/events.sh add sys info "Joined the website $site (it could not during the install)" >/dev/null 2>&1
+    else
+        case "$(printf '%s' "$msg" | jsonfilter -e '@.error' 2>/dev/null)" in
+            *"key is wrong"*|*"does not look right"*|*"already has"*)        # the website said no: trying again will not help
+                rm -f "$CN_PENDING"
+                sh /usr/lib/mwadmin/events.sh add sys warn "Could not join $site: $(printf '%s' "$msg" | jsonfilter -e '@.error')" >/dev/null 2>&1 ;;
+        esac
+    fi
+}
+
 # API entry points (api.sh sources this file)
 api_connect_get()  { cn_status; }
 api_connect_post() { cn_join "$(bodyval site)" "$(bodyval key)" "$(bodyval replace)"; }
@@ -184,6 +215,7 @@ case "${0##*/}" in
             join)   shift; cn_join "$1" "$2" "$3" ;;
             status) cn_status ;;
             qrpoll) cn_qr_poll ;;
+            pending) cn_pending ;;
             *)      echo "usage: connect.sh join <website> <key> [replace] | status" >&2; exit 1 ;;
         esac ;;
 esac

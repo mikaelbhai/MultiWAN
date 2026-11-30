@@ -44,7 +44,13 @@ function api(path, opts) {
   }
 
   return fetch(API + path, cfg).then(function (r) {
-    if (r.status === 401) { showLogin(); throw new Error('Session expired'); }
+    if (r.status === 401) {
+      // a refused sign-in is a wrong password, not an expired session (both answer 401)
+      if (path.indexOf('/login') === 0) return r.json().catch(function () { return {}; }).then(function (j) {
+        throw new Error((j && j.error && !/session/i.test(j.error)) ? j.error : 'Wrong password. Check it and try again.');
+      });
+      showLogin(); throw new Error('Session expired');
+    }
     return r.json().catch(function () { throw new Error('Malformed response from router'); });
   }).then(function (j) {
     if (j && j.ok === false) throw new Error(j.error || 'Request failed');

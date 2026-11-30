@@ -58,12 +58,8 @@ mkdir -p fw && tar xzf fw.tar.gz -C fw >> "$L" 2>&1 || fail "unpacking the Bayta
 if [ -n "$ROUTER_NAME" ]; then uci set system.@system[0].hostname="$ROUTER_NAME"; uci commit system; fi
 fi
 
-# 4. join the website account with the API key (failure here is not fatal: it can be done later from the panel)
-if due website && [ -n "$WEB_SITE" ] && [ -n "$WEB_KEY" ]; then
-    st "website"
-    if sh /usr/lib/mwadmin/connect.sh join "$WEB_SITE" "$WEB_KEY" >> "$L" 2>&1; then note "website=joined"
-    else note "website=failed"; fi
-fi
+# 4. (joining the website account comes at the end, step 5c: by then the router has had time to get the internet time,
+#    which https needs, and every setting is in place)
 
 # 5. the router's own settings, stage by stage (the network stage changes the address: the PC's connection drops here)
 # Ports come from this router itself (hwdetect.sh reads /etc/board.json), so any model OpenWrt supports gets its own
@@ -108,6 +104,33 @@ if due mode && [ "${MODE:-router}" = "router2" ]; then
         *) note "mode=failed: $(printf '%s' "$r" | sed -n 's/.*"error": *"\([^"]*\)".*/\1/p' | head -c 200)" ;;
     esac
     /etc/init.d/mwadmin restart >/dev/null 2>&1; pub
+fi
+
+# 5c. join the website account with the key. These routers have no battery clock and https needs the right time, so
+# first wait (at most 90 s) for the internet time, then try up to 6 times. If it still fails, the router keeps the key
+# and tries again by itself every 5 minutes for 24 hours (connect.sh pending); the reason goes to the result either way.
+if due website && [ -n "$WEB_SITE" ] && [ -n "$WEB_KEY" ]; then
+    st "website"
+    i=0
+    while [ ! -f /tmp/mwadmin/clock_ok ] && [ "$(date +%Y)" -lt 2026 ] && [ $i -lt 45 ]; do i=$((i + 1)); sleep 2; done
+    joined=0; n=0; msg=""
+    while [ $n -lt 6 ]; do
+        msg=$(sh /usr/lib/mwadmin/connect.sh join "$WEB_SITE" "$WEB_KEY" 2>&1)
+        echo "join ($((n + 1))): $msg" >> "$L"
+        if printf '%s' "$msg" | grep -q '"ok":true'; then joined=1; break; fi
+        case "$msg" in *"key is wrong"*|*"does not look right"*|*"already has"*) break ;; esac   # the website said no
+        n=$((n + 1)); sleep 10
+    done
+    if [ $joined -eq 1 ]; then note "website=joined"
+    else
+        reason=$(printf '%s' "$msg" | jsonfilter -e '@.error' 2>/dev/null)
+        note "website=failed: ${reason:-no answer from the website}"
+        case "$msg" in
+            *"key is wrong"*|*"does not look right"*|*"already has"*) ;;
+            *) ( umask 077; printf '%s %s %s\n' "$WEB_SITE" "$WEB_KEY" "$(( $(date +%s) + 86400 ))" > /etc/mwadmin/join_pending )
+               note "website=retrying" ;;
+        esac
+    fi
 fi
 
 # the router's name, again: 50-system-dhcp.sh sets its own default name ("multiwan") after the software stage did
