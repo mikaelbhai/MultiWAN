@@ -132,4 +132,6 @@ say "wireless config written. Applying..."
 wifi reload
 
 say "done. 2.4GHz='$WIFI_SSID_24'  5GHz='$WIFI_SSID_5'  encryption=$ENC  country=$WIFI_COUNTRY"
-[ "$WIFI_GUEST_ENABLE" = "1" ] && say "guest='$WIFI_GUEST_SSID' (isolated, internet only)"
+# (an if, not "[ ] && say": as the last line, a false test made the whole script fail when guest Wi-Fi is off)
+if [ "$WIFI_GUEST_ENABLE" = "1" ]; then say "guest='$WIFI_GUEST_SSID' (isolated, internet only)"; fi
+exit 0

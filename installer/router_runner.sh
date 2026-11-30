@@ -19,7 +19,12 @@ fail() { echo "failed: $1" > "$S"; echo "=== FAILED: $1" >> "$L"; pub; rm -f "$D
 
 . ./config/mwan.env
 
+# RESUME=<stage> in install.env: start at that stage (a stopped install goes on where it stopped; the stages before it
+# are already done). Empty: everything from the start.
+due() { [ -z "$RESUME" ] && return 0; [ "$RESUME" = "$1" ] && { RESUME=""; return 0; }; return 1; }
+
 # 1. internet on the main line, as it will be set (a fresh OpenWrt has DHCP on the WAN port)
+if due internet; then
 st "internet"
 case "$WAN1_PROTO" in
     static)
@@ -37,19 +42,24 @@ while [ $i -lt 45 ]; do
     i=$((i + 1)); sleep 2
 done
 [ $ok -eq 1 ] || fail "no internet on the WAN port (is the modem's cable in the router's internet port?)"
+fi
 
 # 2. the packages MultiWAN needs
+if due packages; then
 st "packages"
 sh ./config/00-packages.sh >> "$L" 2>&1 || fail "installing packages (see the log)"
+fi
 
 # 3. the Baytaar software (checked on the PC against the website's checksum)
+if due software; then
 st "software"
 mkdir -p fw && tar xzf fw.tar.gz -C fw >> "$L" 2>&1 || fail "unpacking the Baytaar software"
 ( cd fw && sh ./apply.sh "$FW_VERSION" ) >> "$L" 2>&1 || fail "installing the Baytaar software"
-[ -n "$ROUTER_NAME" ] && { uci set system.@system[0].hostname="$ROUTER_NAME"; uci commit system; }
+if [ -n "$ROUTER_NAME" ]; then uci set system.@system[0].hostname="$ROUTER_NAME"; uci commit system; fi
+fi
 
 # 4. join the website account with the API key (failure here is not fatal: it can be done later from the panel)
-if [ -n "$WEB_SITE" ] && [ -n "$WEB_KEY" ]; then
+if due website && [ -n "$WEB_SITE" ] && [ -n "$WEB_KEY" ]; then
     st "website"
     if sh /usr/lib/mwadmin/connect.sh join "$WEB_SITE" "$WEB_KEY" >> "$L" 2>&1; then note "website=joined"
     else note "website=failed"; fi
@@ -58,22 +68,25 @@ fi
 # 5. the router's own settings, stage by stage (the network stage changes the address: the PC's connection drops here)
 # Ports come from this router itself (hwdetect.sh reads /etc/board.json), so any model OpenWrt supports gets its own
 # port names: the internet port, then LAN ports for the second and third lines. Appended last, so it wins.
+if due network; then
 if [ -f /usr/lib/mwadmin/hwdetect.sh ]; then
     { echo; echo "# --- this router's own ports (hwdetect.sh) ---"; sh /usr/lib/mwadmin/hwdetect.sh env "${LINES:-2}"; } >> ./config/mwan.env
     echo "ports: $(grep -E '^PORT_|^PORTS_LAN' ./config/mwan.env | tail -4 | tr '\n' ' ')" >> "$L"
+    . ./config/mwan.env
 fi
 st "network";  sh ./config/10-network.sh     >> "$L" 2>&1 || fail "network settings"
 sleep 5; /etc/init.d/mwadmin restart >/dev/null 2>&1          # the panel (and the progress file) now answer at the new address
 pub
-st "firewall"; sh ./config/20-firewall.sh    >> "$L" 2>&1 || fail "firewall settings"
-st "dhcp";     sh ./config/50-system-dhcp.sh >> "$L" 2>&1 || fail "address and name settings"
-st "wifi";     sh ./config/40-wireless.sh    >> "$L" 2>&1 || fail "Wi-Fi settings"
-st "lines";    sh ./config/30-mwan3.sh       >> "$L" 2>&1 || fail "internet line settings"
+fi
+if due firewall; then st "firewall"; sh ./config/20-firewall.sh    >> "$L" 2>&1 || fail "firewall settings"; fi
+if due dhcp;     then st "dhcp";     sh ./config/50-system-dhcp.sh >> "$L" 2>&1 || fail "address and name settings"; fi
+if due wifi;     then st "wifi";     sh ./config/40-wireless.sh    >> "$L" 2>&1 || fail "Wi-Fi settings"; fi
+if due lines;    then st "lines";    sh ./config/30-mwan3.sh       >> "$L" 2>&1 || fail "internet line settings"; fi
 
 # 5b. Mode 2 (behind a main router), when chosen: the same switch as the panel's Operating mode. It keeps a profile of
 # the main-router setup and undoes itself after 90 s unless confirmed, so it is confirmed only when the internet
 # works in Mode 2; otherwise the router goes back to Mode 1 by itself (a working router either way).
-if [ "${MODE:-router}" = "router2" ]; then
+if due mode && [ "${MODE:-router}" = "router2" ]; then
     st "mode"
     r=$(sh /usr/lib/mwadmin/modeswitch.sh to-router2 1 "${LAN_IP:-192.168.3.1}" 255.255.255.0 1 2>&1)
     echo "mode switch: $r" >> "$L"
@@ -96,6 +109,9 @@ if [ "${MODE:-router}" = "router2" ]; then
     esac
     /etc/init.d/mwadmin restart >/dev/null 2>&1; pub
 fi
+
+# the router's name, again: 50-system-dhcp.sh sets its own default name ("multiwan") after the software stage did
+if [ -n "$ROUTER_NAME" ]; then uci set system.@system[0].hostname="$ROUTER_NAME"; uci commit system; fi
 
 # 6. the router password (last, so nothing above needed it)
 st "password"

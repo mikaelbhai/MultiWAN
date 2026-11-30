@@ -41,6 +41,11 @@ Tested: every page builds; the generated `mwan.env` read back by a real shell (p
 come through intact; port layout for 2 lines); a wrong checksum is refused and the file deleted; the website refuses a
 wrong key in check mode; the download links work.
 
-First real router (Nov 30 2026, EA8100 v1 from Linksys firmware): the flash from the Linksys page worked; the first
-install stopped at "ubus status 6" (fresh OpenWrt allows no commands over `/ubus`), so the installer now uses SSH.
+First real router (Nov 30 2026, EA8100 v1 from Linksys firmware), installed end to end as Mode 2 at 192.168.3.1:
+the flash from the Linksys page worked; then four fixes, all in this version: a fresh OpenWrt allows no commands over
+`/ubus` ("ubus status 6"), so the installer uses SSH; OpenWrt 25.12 has no `nohup`, so the runner starts with
+`start-stop-daemon -b -m -p run.pid` (the pid file matters: without it, it refuses when any other `/bin/sh` runs); the
+Wi-Fi stage ended with a false `[ ] &&` when guest Wi-Fi is off and was taken as a failure; the router name was
+overwritten by `50-system-dhcp.sh`, so it is set again at the end. A stopped install can go on from a stage:
+`RESUME=<stage>` in `install.env` (internet, packages, software, website, network, firewall, dhcp, wifi, lines, mode).
 The account website defaults to baytaar.com; its pages may sit at `/router/` or at the root, both are tried.

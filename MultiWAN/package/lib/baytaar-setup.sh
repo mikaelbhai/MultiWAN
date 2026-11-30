@@ -66,6 +66,6 @@ echo
 echo "Applying in the background. This SSH session drops when the address changes to $lanip."
 echo "Then: ssh root@$lanip  and  tail /tmp/baytaar-setup.log ;  the panel is http://$lanip:8080"
 # OpenWrt 25.12 has no nohup: start-stop-daemon -b (else setsid) gives it a session of its own
-if command -v start-stop-daemon >/dev/null; then start-stop-daemon -S -b -x /bin/sh -- /tmp/baytaar-setup/run.sh
+if command -v start-stop-daemon >/dev/null; then start-stop-daemon -S -b -m -p /tmp/baytaar-setup/run.pid -x /bin/sh -- /tmp/baytaar-setup/run.sh
 elif command -v setsid >/dev/null; then setsid sh /tmp/baytaar-setup/run.sh </dev/null >/dev/null 2>&1 &
 else (nohup sh /tmp/baytaar-setup/run.sh </dev/null >/dev/null 2>&1 &); fi

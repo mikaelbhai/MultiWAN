@@ -720,7 +720,7 @@ class App(tk.Tk):
         # OpenWrt 25.12 has no nohup: start-stop-daemon -b (or setsid) runs it in its own session, so it lives on when
         # this connection closes (and when the network step cuts it)
         u.run("cd /tmp/baytaar-install && rm -f status log; "
-              "if command -v start-stop-daemon >/dev/null; then start-stop-daemon -S -b -x /bin/sh -- /tmp/baytaar-install/run.sh; "
+              "if command -v start-stop-daemon >/dev/null; then start-stop-daemon -S -b -m -p /tmp/baytaar-install/run.pid -x /bin/sh -- /tmp/baytaar-install/run.sh; "
               "elif command -v setsid >/dev/null; then setsid sh run.sh </dev/null >/dev/null 2>&1 & "
               "else (nohup sh run.sh </dev/null >/dev/null 2>&1 &); fi; sleep 2; echo started")
         t_start = time.time()
