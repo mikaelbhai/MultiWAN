@@ -7,13 +7,15 @@ router (guided), 5 the essential settings, 6 install the Baytaar software (Multi
 Talks to the router through OpenWrt's own web interface (/ubus JSON-RPC on port 80, the same one LuCI uses): log in,
 write files, run commands. Needs nothing installed on the PC. Python standard library only.
 """
-import base64, hashlib, json, os, queue, re, shlex, socket, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser
+import base64, hashlib, json, os, queue, re, secrets, shlex, socket, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP = "Baytaar Router Installer"
 VERSION = "1.0.0"
-DEFAULT_SITE = "mikaelbhai.com"
+DEFAULT_SITE = "baytaar.com"                 # the account website (its pages may sit at /router/ or at the root)
+SOFTWARE_SITE = "mikaelbhai.com"             # where the tested router software bundle is published
+WIFI_COUNTRY = "US"
 OPENWRT_IP = "192.168.1.1"                   # every freshly installed OpenWrt answers here
 FALLBACK_OPENWRT = "25.12.6"                 # used when the website does not say which version to use
 UA = {"User-Agent": "BaytaarInstaller/" + VERSION}
@@ -127,6 +129,70 @@ class Ubus:
         try: return self.call("file", "read", {"path": path}).get("data", "")
         except Exception: return ""
 
+class Ssh:
+    """SSH to the router as root. A freshly installed OpenWrt takes root with no password over SSH, while its web
+    interface (ubus) may NOT run commands or write files there (rpcd only allows a few fixed paths: the first real
+    install stopped with "ubus status 6"). Same methods as the old ubus class: run, write, read, call."""
+    def __init__(self, host): self.host, self.t = host, None
+    def login(self, password):
+        import paramiko
+        sock = socket.create_connection((self.host, 22), 10)
+        t = paramiko.Transport(sock)
+        t.start_client(timeout=20)
+        t.get_remote_server_key()                    # first contact with a freshly installed router: nothing to compare with
+        ok = False
+        try:
+            t.auth_none("root"); ok = t.is_authenticated()
+        except paramiko.BadAuthenticationType: pass
+        except paramiko.SSHException: pass
+        if not ok and password:
+            try: t.auth_password("root", password); ok = t.is_authenticated()
+            except paramiko.AuthenticationException: pass
+        if not ok:
+            t.close(); raise PermissionError("the router did not accept the password")
+        t.set_keepalive(10); self.t = t
+    def run(self, cmd, timeout=120, data=None):
+        ch = self.t.open_session(); ch.settimeout(timeout); ch.exec_command(cmd)
+        if data is not None:
+            ch.sendall(data); ch.shutdown_write()
+        out, err, end = b"", b"", time.time() + timeout
+        while True:
+            if ch.recv_ready(): out += ch.recv(65536); continue
+            if ch.recv_stderr_ready(): err += ch.recv_stderr(65536); continue
+            if ch.exit_status_ready(): break
+            if time.time() > end: ch.close(); raise RuntimeError("the router did not finish: " + cmd[:60])
+            time.sleep(0.05)
+        code = ch.recv_exit_status(); ch.close()
+        return code, out.decode(errors="replace"), err.decode(errors="replace")
+    def call(self, obj, method, args=None, timeout=60):
+        code, out, err = self.run("ubus call %s %s %s" % (obj, method, shlex.quote(json.dumps(args or {}))), timeout)
+        if code: raise RuntimeError("ubus %s %s: %s" % (obj, method, (err or out).strip()[:200]))
+        return json.loads(out or "{}")
+    def write(self, path, data):
+        q = shlex.quote(path)
+        code, out, err = self.run("cat > %s && chmod 600 %s" % (q, q), 300, data=data)
+        if code: raise RuntimeError("could not write %s on the router: %s" % (path, (err or out).strip()[:200]))
+    def read(self, path):
+        try:
+            code, out, _ = self.run("cat %s 2>/dev/null" % shlex.quote(path), 10)
+            return out
+        except Exception: return ""
+    def close(self):
+        try: self.t.close()
+        except Exception: pass
+
+def make_password():
+    # 3 groups of 4, no look-alike characters: easy to read out and type, about 70 bits
+    a = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "-".join("".join(secrets.choice(a) for _ in range(4)) for _ in range(3))
+
+# The website's pages sit at https://<site>/router/... (mikaelbhai.com) or at the root (baytaar.com): the first that answers.
+def site_post(site, page, body, timeout=25):
+    st, j = http_json("https://%s/router/%s" % (site, page), body, timeout)
+    if st == 404 or (st == 200 and not isinstance(j, dict)) or (st != 200 and not j):
+        st, j = http_json("https://%s/%s" % (site, page), body, timeout)
+    return st, j
+
 def port_open(host, port, t=2.0):
     try:
         with socket.create_connection((host, port), t): return True
@@ -239,7 +305,7 @@ class App(tk.Tk):
         self._link_gen = getattr(self, "_link_gen", 0) + 1; gen = self._link_gen
         def work():
             try:
-                st, j = http_json("https://%s/router/link.php" % site, {"action": "start"})
+                st, j = site_post(site, "link.php", {"action": "start"})
                 if st != 200 or not j.get("ok"): raise RuntimeError(j.get("error") or "the website answered HTTP %s" % st)
                 code, secret, url = j["code"], j["secret"], j["url"]
                 self.ui(lambda: (self.code_lbl.configure(text=code),
@@ -248,7 +314,7 @@ class App(tk.Tk):
                 t0 = time.time()
                 while time.time() - t0 < 600 and gen == self._link_gen:
                     time.sleep(2)
-                    st, p = http_json("https://%s/router/link.php" % site, {"action": "poll", "secret": secret})
+                    st, p = site_post(site, "link.php", {"action": "poll", "secret": secret})
                     state = p.get("state")
                     if state == "approved" and p.get("key"):
                         self.state_.update(site=site, key=p["key"], account=p.get("account", ""))
@@ -275,8 +341,7 @@ class App(tk.Tk):
         self.next_b.configure(state="disabled"); self.acc_msg.configure(text="Checking the key on the website...", style="Sub.TLabel")
         def work():
             try:
-                st, j = http_json("https://%s/router/enroll.php" % site, {"key": key, "check": True})
-                if st == 404: st, j = http_json("https://%s/enroll.php" % site, {"key": key, "check": True})
+                st, j = site_post(site, "enroll.php", {"key": key, "check": True})
                 if st == 200 and j.get("valid"):
                     self.state_.update(site=site, key=key, account=j.get("account", ""))
                     self.ui(lambda: (self.acc_msg.configure(text="Key accepted: account %s." % j.get("account", ""), style="Ok.TLabel"), self.after(700, lambda: self.show(1))))
@@ -483,31 +548,70 @@ class App(tk.Tk):
     def n3(self): self.show(4)
 
     # ---- 5 settings ------------------------------------------------------------------------------------------------------
+    # Only the Wi-Fi is asked. Everything else has a working default: the internet port gets its address by itself
+    # (DHCP, from the modem or the router above), the router gets a name and a strong password of its own (shown at the
+    # end, to keep), Wi-Fi country US, one internet line. "More options" opens the rest for whoever needs it.
     def p_settings(self):
-        f = self.clear(); m = self.state_["model"]
-        self.head(f, "Settings", "Only the essentials. Everything else can be changed later in the router's panel.")
-        self.v = {k: tk.StringVar(value=d) for k, d in [("name", "Router-%d" % (int(time.time()) % 1000)), ("pw", ""), ("pw2", ""),
-                  ("ssid", "Baytaar"), ("wkey", ""), ("country", "PK"), ("wan", "dhcp"), ("ip", ""), ("mask", "255.255.255.0"), ("gw", ""),
-                  ("dns", "1.1.1.1 8.8.8.8"), ("puser", ""), ("ppass", ""), ("lan", "192.168.20.1"), ("old", "")]}
-        self.v_l2 = tk.BooleanVar(value=True); self.v_l3 = tk.BooleanVar(value=False)
+        f = self.clear()
+        self.head(f, "Your Wi-Fi", "Choose the name and password people will use to connect. Everything else is set up for you.")
+        old = getattr(self, "v", None)
+        keep = lambda k, d: old[k].get() if old and k in old else d
+        self.v = {k: tk.StringVar(value=keep(k, d)) for k, d in [
+            ("name", "Baytaar-%04X" % secrets.randbelow(0x10000)), ("pw", make_password()),
+            ("ssid", "Baytaar"), ("wkey", ""), ("wan", "dhcp"), ("ip", ""), ("mask", "255.255.255.0"), ("gw", ""),
+            ("dns", "1.1.1.1 8.8.8.8"), ("puser", ""), ("ppass", ""), ("lan", "192.168.20.1"), ("old", "")]}
+        self.v_l2 = tk.BooleanVar(value=bool(getattr(self, "v_l2", None) and self.v_l2.get()))
+        self.v_l3 = tk.BooleanVar(value=bool(getattr(self, "v_l3", None) and self.v_l3.get()))
+        self.field(f, "Wi-Fi name", self.v["ssid"])
+        self.field(f, "Wi-Fi password", self.v["wkey"])
+        ttk.Label(f, text="At least 8 characters.", style="Sub.TLabel").pack(anchor="w", padx=(0, 0))
+        self.v_mode = tk.StringVar(value=(getattr(self, "v_mode", None) and self.v_mode.get()) or "router2")
+        ttk.Label(f, text="How will it be used?").pack(anchor="w", pady=(14, 2))
+        ttk.Radiobutton(f, text="Mode 2: behind another router", value="router2", variable=self.v_mode, command=self._draw_lines).pack(anchor="w")
+        ttk.Label(f, text="Its internet port goes into a LAN port of your main router (or a modem). It gives its own Wi-Fi and "
+                          "follows the main router's rules.", style="Sub.TLabel", wraplength=520).pack(anchor="w", padx=(22, 0))
+        ttk.Radiobutton(f, text="Mode 1: main router", value="router", variable=self.v_mode, command=self._draw_lines).pack(anchor="w", pady=(6, 0))
+        ttk.Label(f, text="It takes the internet lines itself and switches between them when one fails.",
+                  style="Sub.TLabel", wraplength=520).pack(anchor="w", padx=(22, 0))
+        self.linebox = tk.Frame(f, bg="white"); self.linebox.pack(anchor="w", fill="x", padx=(22, 0))
+        self._draw_lines()
+        ttk.Label(f, text="The internet port gets its connection by itself (automatic, DHCP).", style="Sub.TLabel",
+                  wraplength=540).pack(anchor="w", pady=(10, 0))
+        self.more_open = getattr(self, "more_open", False) or self.state_["image_kind"] in ("openwrt",)
+        self.more_b = ttk.Button(f, text="", command=self._toggle_more); self.more_b.pack(anchor="w", pady=(12, 0))
+        self.morebox = tk.Frame(f, bg="white"); self.morebox.pack(anchor="w", fill="x")
+        self.set_msg = ttk.Label(f, text="", style="Bad.TLabel", wraplength=540); self.set_msg.pack(anchor="w", pady=6)
+        self._draw_more()
+        self.next_b.configure(text="Install")
+
+    def _draw_lines(self):
+        for w in self.linebox.winfo_children(): w.destroy()
+        if self.v_mode.get() != "router": return
+        ttk.Checkbutton(self.linebox, text="A second internet line, on LAN port 1", variable=self.v_l2).pack(anchor="w", pady=(4, 0))
+        ttk.Checkbutton(self.linebox, text="A third internet line, on LAN port 2", variable=self.v_l3).pack(anchor="w")
+
+    def _toggle_more(self):
+        self.more_open = not self.more_open; self._draw_more()
+
+    def _draw_more(self):
+        for w in self.morebox.winfo_children(): w.destroy()
+        self.more_b.configure(text=("Fewer options" if self.more_open else "More options (router name and password, internet type, address)"))
+        if not self.more_open: return
+        f = self.morebox
         self.field(f, "Router name", self.v["name"])
-        self.field(f, "Router password", self.v["pw"], show="*"); self.field(f, "Password again", self.v["pw2"], show="*")
-        self.field(f, "Wi-Fi name", self.v["ssid"]); self.field(f, "Wi-Fi password", self.v["wkey"], show="*")
-        self.field(f, "Country (2 letters)", self.v["country"], width=6)
-        ttk.Label(f, text="Main internet line (router's internet port):").pack(anchor="w", pady=(10, 2))
+        self.field(f, "Router password", self.v["pw"])
+        ttk.Label(f, text="Made for you; it is shown again at the end so you can keep it. At least 10 characters if you change it.",
+                  style="Sub.TLabel", wraplength=540).pack(anchor="w")
+        ttk.Label(f, text="Internet port:").pack(anchor="w", pady=(10, 2))
         r = tk.Frame(f, bg="white"); r.pack(anchor="w")
-        for t, v in [("Automatic (most modems)", "dhcp"), ("Fixed address", "static"), ("PPPoE (username and password)", "pppoe")]:
+        for t, v in [("Automatic (most connections)", "dhcp"), ("Fixed address", "static"), ("PPPoE (username and password)", "pppoe")]:
             ttk.Radiobutton(r, text=t, value=v, variable=self.v["wan"], command=self._wan_fields).pack(side="left", padx=(0, 12))
         self.wanbox = tk.Frame(f, bg="white"); self.wanbox.pack(anchor="w", fill="x")
         self._wan_fields()
-        ttk.Checkbutton(f, text="A second internet line, on LAN port 1", variable=self.v_l2).pack(anchor="w", pady=(8, 0))
-        ttk.Checkbutton(f, text="A third internet line, on LAN port 2", variable=self.v_l3).pack(anchor="w")
         self.field(f, "Router address", self.v["lan"], width=18)
         if self.state_["image_kind"] in ("openwrt", "skip"):
             self.field(f, "Current OpenWrt password", self.v["old"], show="*")
             ttk.Label(f, text="(empty for a freshly installed OpenWrt)", style="Sub.TLabel").pack(anchor="w")
-        self.set_msg = ttk.Label(f, text="", style="Bad.TLabel", wraplength=540); self.set_msg.pack(anchor="w", pady=6)
-        self.next_b.configure(text="Install")
 
     def _wan_fields(self):
         for w in self.wanbox.winfo_children(): w.destroy()
@@ -521,18 +625,20 @@ class App(tk.Tk):
 
     def n4(self):
         g = {k: v.get().strip() for k, v in self.v.items()}
-        err = None
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,30}", g["name"]): err = "Router name: letters, digits and - only."
-        elif len(g["pw"]) < 10: err = "The router password needs at least 10 characters."
-        elif g["pw"] != g["pw2"]: err = "The two router passwords are not the same."
-        elif not g["ssid"] or len(g["ssid"]) > 32: err = "Give the Wi-Fi a name (up to 32 characters)."
+        err, more = None, False
+        if not g["ssid"] or len(g["ssid"]) > 32: err = "Give the Wi-Fi a name (up to 32 characters)."
         elif not 8 <= len(g["wkey"]) <= 63: err = "The Wi-Fi password needs 8 to 63 characters."
-        elif not re.fullmatch(r"[A-Z]{2}", g["country"].upper()): err = "Country: two letters, e.g. PK."
-        elif g["wan"] == "static" and not (self._ipv4(g["ip"]) and self._ipv4(g["mask"]) and self._ipv4(g["gw"])): err = "Fill in the fixed address, netmask and gateway."
-        elif g["wan"] == "pppoe" and not (g["puser"] and g["ppass"]): err = "Fill in the PPPoE username and password."
-        elif not self._ipv4(g["lan"]) or not g["lan"].endswith(".1"): err = "Router address: something like 192.168.20.1."
-        if err: return self.set_msg.configure(text=err)
-        g["l2"], g["l3"], g["country"] = self.v_l2.get(), self.v_l3.get(), g["country"].upper()
+        elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,30}", g["name"]): err, more = "Router name: letters, digits and - only.", True
+        elif len(g["pw"]) < 10: err, more = "The router password needs at least 10 characters.", True
+        elif g["wan"] == "static" and not (self._ipv4(g["ip"]) and self._ipv4(g["mask"]) and self._ipv4(g["gw"])): err, more = "Fill in the fixed address, netmask and gateway.", True
+        elif g["wan"] == "pppoe" and not (g["puser"] and g["ppass"]): err, more = "Fill in the PPPoE username and password.", True
+        elif not self._ipv4(g["lan"]) or not g["lan"].endswith(".1"): err, more = "Router address: something like 192.168.20.1.", True
+        if err:
+            if more and not self.more_open: self.more_open = True; self._draw_more()
+            return self.set_msg.configure(text=err)
+        g["mode"] = self.v_mode.get()
+        g["l2"] = g["mode"] == "router" and self.v_l2.get(); g["l3"] = g["mode"] == "router" and self.v_l3.get()
+        g["country"] = WIFI_COUNTRY
         self.state_["settings"] = g
         self.show(5)
 
@@ -541,7 +647,7 @@ class App(tk.Tk):
         f = self.clear()
         self.head(f, "Installing", "Leave the cable in and the router on. This takes about 10 minutes; the router restarts at the end.")
         self.steps_v = ttk.Label(f, text="", font=("Segoe UI Semibold", 11)); self.steps_v.pack(anchor="w", pady=(0, 6))
-        self.pb2 = ttk.Progressbar(f, length=560, mode="determinate", maximum=13); self.pb2.pack(anchor="w")
+        self.pb2 = ttk.Progressbar(f, length=560, mode="determinate", maximum=14); self.pb2.pack(anchor="w")
         self.logbox = tk.Text(f, height=18, width=86, font=("Consolas", 9), bg="#0f172a", fg="#e2e8f0", relief="flat"); self.logbox.pack(anchor="w", pady=10, fill="both", expand=True)
         self.next_b.configure(state="disabled", text="Installing...")
         self.bg(self.install)
@@ -560,15 +666,14 @@ class App(tk.Tk):
         self.phase(1, "Waiting for the router with OpenWrt at %s" % OPENWRT_IP)
         t0 = time.time()
         while time.time() - t0 < 900:
-            if port_open(OPENWRT_IP, 80):
-                u = Ubus(OPENWRT_IP)
-                for pw in [password, ""] if password else [""]:
-                    try:
-                        u.login(pw); return u
-                    except PermissionError: continue
-                    except Exception: break
-                else:
-                    raise RuntimeError("The router at %s did not accept the password. Enter its current OpenWrt password in Settings." % OPENWRT_IP)
+            if port_open(OPENWRT_IP, 22):
+                u = Ssh(OPENWRT_IP)
+                try:
+                    u.login(password); return u
+                except PermissionError:
+                    raise RuntimeError("The router at %s did not accept the password. Enter its current OpenWrt password in Settings (More options)." % OPENWRT_IP)
+                except Exception as e:
+                    self.log("Not ready yet (%s), trying again..." % str(e)[:80])
             time.sleep(4)
         raise RuntimeError("No OpenWrt router appeared at %s in 15 minutes. Is the cable in a LAN port, and did the update finish?" % OPENWRT_IP)
 
@@ -586,7 +691,8 @@ class App(tk.Tk):
         self.log("Free storage: %s KB." % out.strip())
         # 2. the Baytaar software, from the website (or the default website when skipped)
         self.phase(2, "Getting the Baytaar software")
-        site = self.state_["site"] or DEFAULT_SITE
+        # always the tested bundle the routers upgrade from (an account's own website may carry an older copy)
+        site = SOFTWARE_SITE
         st, vj = http_json("https://%s/router/fw/version.json" % site)
         if st != 200 or not vj.get("sha256"): raise RuntimeError("Could not read the software version from %s." % site)
         fwp = os.path.join(self.dl_dir, "baytaar-fw-%s.tar.gz" % vj["version"])
@@ -597,6 +703,7 @@ class App(tk.Tk):
         env = self._mwan_env(m, g)
         ienv = "\n".join("%s=%s" % (k, sh_q(v)) for k, v in [("WEB_SITE", self.state_["site"]), ("WEB_KEY", self.state_["key"]),
                        ("ROUTER_PASSWORD", g["pw"]), ("ROUTER_NAME", g["name"]), ("FW_VERSION", vj["version"]),
+                       ("MODE", g.get("mode", "router")), ("LAN_IP", g["lan"]),
                        ("LINES", 1 + int(bool(g["l2"])) + int(bool(g["l3"] and g["l2"])))]) + "\n"
         u.run("rm -rf /tmp/baytaar-install; mkdir -p /tmp/baytaar-install/config")
         for fn in sorted(os.listdir(res("config"))):
@@ -610,12 +717,23 @@ class App(tk.Tk):
         code, out, err = u.run("cd /tmp/baytaar-install && md5sum fw.tar.gz | cut -d' ' -f1")
         if out.strip() != hashlib.md5(open(fwp, "rb").read()).hexdigest(): raise RuntimeError("The software did not arrive intact on the router.")
         # 4. start the router-side run, detached
-        u.run("cd /tmp/baytaar-install && (nohup sh run.sh </dev/null >/dev/null 2>&1 &) ; sleep 1; echo started")
+        # OpenWrt 25.12 has no nohup: start-stop-daemon -b (or setsid) runs it in its own session, so it lives on when
+        # this connection closes (and when the network step cuts it)
+        u.run("cd /tmp/baytaar-install && rm -f status log; "
+              "if command -v start-stop-daemon >/dev/null; then start-stop-daemon -S -b -x /bin/sh -- /tmp/baytaar-install/run.sh; "
+              "elif command -v setsid >/dev/null; then setsid sh run.sh </dev/null >/dev/null 2>&1 & "
+              "else (nohup sh run.sh </dev/null >/dev/null 2>&1 &); fi; sleep 2; echo started")
+        t_start = time.time()
+        while not u.read("/tmp/baytaar-install/status").strip():
+            if time.time() - t_start > 20:
+                raise RuntimeError("The install did not start on the router (no progress after 20 s). Nothing was changed; press Install again.")
+            time.sleep(2)
         self.log("Installing on the router...")
-        names = ["internet", "packages", "software", "website", "network", "firewall", "dhcp", "wifi", "lines", "password", "done"]
+        names = ["internet", "packages", "software", "website", "network", "firewall", "dhcp", "wifi", "lines", "mode", "password", "done"]
         words = {"internet": "Checking the router's internet", "packages": "Installing packages (a few minutes)", "software": "Installing the Baytaar software",
                  "website": "Joining your website account", "network": "Network settings (the connection drops here, that is expected)",
                  "firewall": "Firewall", "dhcp": "Addresses and names", "wifi": "Wi-Fi", "lines": "Internet lines and failover",
+                 "mode": "Mode 2: behind the main router (checking its internet)",
                  "password": "Router password", "done": "Finished: the router restarts"}
         last, lost_at, t0 = "", None, time.time()
         new_ip = g["lan"]
@@ -643,7 +761,8 @@ class App(tk.Tk):
             if first and first != last:
                 last = first
                 if first.startswith("failed:"): raise RuntimeError("On the router: " + first[7:].strip())
-                if first in names: self.phase(4 + names.index(first) - 0 if first != "done" else 13, words.get(first, first)); self.log(words.get(first, first))
+                if first in names: self.phase(4 + names.index(first) if first != "done" else 14, words.get(first, first)); self.log(words.get(first, first))
+                if "mode=" in s: self.state_["mode_result"] = [x[5:] for x in s.split("\n") if x.startswith("mode=")][-1]
                 if "website=joined" in s: self.state_["joined"] = True
                 if first == "done": break
             time.sleep(3)
@@ -682,17 +801,33 @@ class App(tk.Tk):
     def p_done(self):
         f = self.clear(); ip = self.state_.get("new_ip", "192.168.20.1")
         self.head(f, "Your router is ready", "It runs OpenWrt with the Baytaar software.")
-        ttk.Label(f, text="Panel: http://%s:8080  (sign in with the router password you chose)" % ip).pack(anchor="w", pady=4)
+        g = self.state_.get("settings") or {}
+        mr = self.state_.get("mode_result", "")
+        if g.get("mode") == "router2":
+            ttk.Label(f, text=("Mode 2: it runs behind your main router." if mr.startswith("router2") else
+                               "It could not switch to Mode 2 (%s), so it runs as a main router (Mode 1). You can switch it in the panel, Operating mode." % (mr or "no answer")),
+                      style="Ok.TLabel" if mr.startswith("router2") else "Bad.TLabel", wraplength=540).pack(anchor="w", pady=4)
+        ttk.Label(f, text="Panel: http://%s:8080" % ip).pack(anchor="w", pady=4)
+        pw = g.get("pw", "")
+        if pw:
+            box = tk.Frame(f, bg="#f1f5f9"); box.pack(anchor="w", fill="x", pady=6)
+            ttk.Label(box, text="Router password (keep it: write it down or save it):", background="#f1f5f9").pack(anchor="w", padx=10, pady=(8, 0))
+            row = tk.Frame(box, bg="#f1f5f9"); row.pack(anchor="w", padx=10, pady=(2, 8))
+            tk.Label(row, text=pw, bg="#f1f5f9", fg="#0f172a", font=("Consolas", 15, "bold")).pack(side="left")
+            ttk.Button(row, text="Copy", command=lambda: (self.clipboard_clear(), self.clipboard_append(pw))).pack(side="left", padx=10)
+            ttk.Label(f, text="Wi-Fi: %s" % g.get("ssid", ""), style="Sub.TLabel").pack(anchor="w")
         if self.state_.get("site"):
             ttk.Label(f, text=("It joined your account on %s; it shows up there within about a minute." if self.state_.get("joined") else
                                "It could not join %s during the install. Open the panel, Remote Access, and connect it there with your key.") % self.state_["site"],
                       style="Ok.TLabel" if self.state_.get("joined") else "Bad.TLabel", wraplength=540).pack(anchor="w", pady=4)
-        ttk.Label(f, text="Plug the modem of each internet line into its port: the main line into the internet port, the second into LAN port 1.",
+        ttk.Label(f, text=("Its internet port goes into a LAN port of your main router." if g.get("mode") == "router2" else
+                           "Plug each internet line into its port: the main line into the internet port" + (", the second into LAN port 1" if g.get("l2") else "") +
+                           (", the third into LAN port 2" if g.get("l3") else "") + "."),
                   style="Sub.TLabel", wraplength=540).pack(anchor="w", pady=8)
         b = tk.Frame(f, bg="white"); b.pack(anchor="w", pady=10)
         ttk.Button(b, text="Open the panel", command=lambda: webbrowser.open("http://%s:8080" % ip)).pack(side="left")
         if self.state_.get("site"):
-            ttk.Button(b, text="Open the website", command=lambda: webbrowser.open("https://%s/router/" % self.state_["site"])).pack(side="left", padx=8)
+            ttk.Button(b, text="Open the website", command=lambda: webbrowser.open("https://%s/" % self.state_["site"])).pack(side="left", padx=8)
         self.next_b.configure(text="Close", command=self.destroy)
         self.back_b.configure(state="disabled")
 

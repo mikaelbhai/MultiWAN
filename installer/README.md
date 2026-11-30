@@ -16,17 +16,19 @@ bottom of the page). It is not code-signed: Windows shows "unknown publisher" (M
    image is for that board). Factory image for a router with its original software, sysupgrade image for one with OpenWrt.
    Saved in `Downloads\Baytaar Installer`.
 4. **Put OpenWrt on the router:** written steps for the Linksys, TP-Link or LuCI page, buttons to open the page and show the file.
-5. **Settings (essentials):** router name and password, Wi-Fi name and password, country, main line (automatic, fixed
-   address or PPPoE), a second line on LAN 1 and a third on LAN 2 (unused line ports join the LAN), router address
-   (default 192.168.20.1, away from the 192.168.1.x most modems use).
-6. **Install:** waits for OpenWrt at 192.168.1.1, logs in through OpenWrt's web JSON-RPC (`/ubus`, the interface LuCI uses;
-   blank password on a fresh OpenWrt), checks the board name and the OpenWrt version (25.x), downloads the Baytaar software
-   from the website and checks its sha256, uploads the stage scripts (`MultiWAN/config`), a generated `mwan.env`, the
-   software and `router_runner.sh`, and starts the runner detached. The runner: internet on the main line, packages,
-   Baytaar software, join the website with the key, network / firewall / DHCP / Wi-Fi / lines, router password, reboot.
-   Progress is read from the router (first through `/ubus`, then from `install-status.txt` on the panel, at the old and
-   then the new address).
-7. **Done:** the panel address, whether it joined the website.
+5. **Settings:** only the Wi-Fi name and password, and the mode: **Mode 2** (behind another router, the default) or
+   **Mode 1** (main router; only then the second line on LAN 1 and third on LAN 2). The internet port is automatic
+   (DHCP). The router name and a strong router password are made for you (shown on the last page to keep); Wi-Fi
+   country US. "More options" opens the name, password, internet type (fixed address, PPPoE) and router address.
+6. **Install:** waits for OpenWrt at 192.168.1.1 and logs in over **SSH** (root, no password on a fresh OpenWrt; the
+   web JSON-RPC `/ubus` cannot run commands or write files on a fresh OpenWrt, "ubus status 6"), checks the board name
+   and the OpenWrt version (25.x), downloads the Baytaar software from mikaelbhai.com (the tested bundle) and checks its
+   sha256, uploads the stage scripts (`MultiWAN/config`), a generated `mwan.env`, the software and `router_runner.sh`,
+   and starts the runner detached. The runner: internet on the main line, packages, Baytaar software, join the website
+   with the key, network / firewall / DHCP / Wi-Fi / lines, **Mode 2 when chosen** (the panel's own switch; confirmed
+   only when the internet works, else it undoes itself back to Mode 1), router password, reboot. Progress is read over
+   SSH, then from `install-status.txt` on the panel at the old and the new address.
+7. **Done:** the mode it runs in, the panel address, the router password (Copy), whether it joined the website.
 
 Secrets (router password, Wi-Fi password, PPPoE password, API key) only go to the router, in `/tmp` (RAM), and the
 runner deletes `install.env` when it finishes or fails.
@@ -39,5 +41,6 @@ Tested: every page builds; the generated `mwan.env` read back by a real shell (p
 come through intact; port layout for 2 lines); a wrong checksum is refused and the file deleted; the website refuses a
 wrong key in check mode; the download links work.
 
-**Not tested: a real install on a router** (no spare router was available). The first real run should be on a router
-whose settings do not matter, with the cable to a LAN port and the modem in the internet port.
+First real router (Nov 30 2026, EA8100 v1 from Linksys firmware): the flash from the Linksys page worked; the first
+install stopped at "ubus status 6" (fresh OpenWrt allows no commands over `/ubus`), so the installer now uses SSH.
+The account website defaults to baytaar.com; its pages may sit at `/router/` or at the root, both are tried.

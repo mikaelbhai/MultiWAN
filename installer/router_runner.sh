@@ -70,6 +70,33 @@ st "dhcp";     sh ./config/50-system-dhcp.sh >> "$L" 2>&1 || fail "address and n
 st "wifi";     sh ./config/40-wireless.sh    >> "$L" 2>&1 || fail "Wi-Fi settings"
 st "lines";    sh ./config/30-mwan3.sh       >> "$L" 2>&1 || fail "internet line settings"
 
+# 5b. Mode 2 (behind a main router), when chosen: the same switch as the panel's Operating mode. It keeps a profile of
+# the main-router setup and undoes itself after 90 s unless confirmed, so it is confirmed only when the internet
+# works in Mode 2; otherwise the router goes back to Mode 1 by itself (a working router either way).
+if [ "${MODE:-router}" = "router2" ]; then
+    st "mode"
+    r=$(sh /usr/lib/mwadmin/modeswitch.sh to-router2 1 "${LAN_IP:-192.168.3.1}" 255.255.255.0 1 2>&1)
+    echo "mode switch: $r" >> "$L"
+    case "$r" in
+        *'"ok":true'*|*'"ok": true'*)
+            sleep 20                                   # the switch restarts the network after 2 s
+            ok=0; i=0
+            while [ $i -lt 25 ]; do
+                ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && { ok=1; break; }
+                i=$((i + 1)); sleep 2
+            done
+            if [ $ok -eq 1 ]; then
+                sh /usr/lib/mwadmin/modeswitch.sh confirm >> "$L" 2>&1
+                note "mode=router2"
+            else
+                note "mode=failed: no internet in Mode 2, so it went back to Mode 1"
+                sleep 60                               # let the undo timer finish before going on
+            fi ;;
+        *) note "mode=failed: $(printf '%s' "$r" | sed -n 's/.*"error": *"\([^"]*\)".*/\1/p' | head -c 200)" ;;
+    esac
+    /etc/init.d/mwadmin restart >/dev/null 2>&1; pub
+fi
+
 # 6. the router password (last, so nothing above needed it)
 st "password"
 printf '%s\n%s\n' "$ROUTER_PASSWORD" "$ROUTER_PASSWORD" | passwd root >> "$L" 2>&1 || fail "setting the router password"
