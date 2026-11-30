@@ -347,6 +347,18 @@ main { max-width: 1120px; margin: 0 auto; padding: 30px 20px 64px; }
 .sh-who { flex: 1; min-width: 160px; font-size: 14px; overflow-wrap: anywhere; }
 .sh-who span { display: block; font-size: 12.5px; opacity: .7; }
 .sh-row select { padding: 7px 9px; border-radius: 9px; border: 1px solid rgba(100,116,139,.35); font-size: 13.5px; }
+.sh-who .tag { display: inline-block; vertical-align: 1px; }
+.ck-sc { display: block; padding: 4px 0; font-size: 14px; }
+.ck-sc small { opacity: .7; }
+.pkg-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin: 0 0 16px; }
+.pkg-card { padding: 12px 14px 8px; border-radius: 16px; margin: 0 0 14px; }
+.pkg-tiles .pkg-card { margin: 0; }
+.pkg-h { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin: 0 0 6px; }
+.pkg-h span { display: flex; align-items: center; gap: 6px; flex: 1; }
+.pkg-h small { font-weight: 400; opacity: .65; }
+.pkg-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; font-size: 13.5px; }
+.pkg-tools > span { display: flex; align-items: center; gap: 6px; font-weight: 600; opacity: .8; }
+.pkg-safe { padding: 10px 14px; border-radius: 12px; margin: 0 0 14px; font-size: 13.5px; }
 .pl-dev .dn { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-dev .dm { color: var(--ink-3); font-size: 12.5px; white-space: nowrap; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; background: var(--inset); color: var(--ink-2); white-space: nowrap; }
@@ -693,15 +705,20 @@ code.wpw { font: 600 13px var(--mono); color: var(--ink); background: var(--inse
         <div class="sync" id="sync" hidden><i></i><span></span></div></div>
       <div style="margin-left:auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">
         <span class="count" id="count" hidden></span>
+        <button class="btn sm" id="claudebtn" title="Let Claude help with this account: connection keys, packages, activity log">
+          <svg class="i sm" viewBox="0 0 24 24"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
+          Claude</button>
         <button class="btn primary sm" id="addrouter" title="Connect a router that runs the Baytaar software">
           <svg class="i sm" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           Add a router</button>
       </div>
     </div>
     <div id="appbox"></div>
+    <div id="pkgbar"></div>
     <div id="pick"></div>
     <div id="place"></div>
     <div id="routers"><div class="skel"></div></div>
+    <div id="pkgrouter"></div>
     <div class="foot"><a href="https://github.com/mikaelbhai/MultiWAN/releases/download/downloads/BaytaarRouter.apk">
       <svg class="i sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
       Download the Android app</a>
@@ -857,6 +874,7 @@ function showDash(user) {
     setTimeout(function () { if (p.kind === 'link') linkDialog(p.v); else acceptInvite(p.v); }, 350);
   }
   load();
+  loadPackages();
   clearInterval(timer);
   timer = setInterval(function () { if (!document.hidden) load(); }, 10000);
 }
@@ -1036,6 +1054,7 @@ function load() {
   call('portal.php/routers').then(function (j) {
     lastList = j.routers; lastNow = j.now;
     render(j.routers, j.now);
+    paintPkgRouter();
     var sp = selPlace(j.routers);
     if (sp) {
       // a place: the main router's data serves the shared tabs; another router is loaded fully only when its tab is open,
@@ -2463,7 +2482,7 @@ function paintApps(id) {
         '<div class="d-use"><span>' + ic('down', 'sm') + '<b>' + fmtBytes(d.down_bytes) + '</b> downloaded</span><span>' + ic('up', 'sm') + '<b>' + fmtBytes(d.up_bytes) + '</b> uploaded</span>' + now + '</div>' +
         (devParts.length > 1 ? segBar(devParts, 'thin') : '') +
         (chips ? '<div class="d-apps">' + chips + '</div>' : '<div class="d-none">No app data for this device yet.</div>') +
-        (d.mac ? '<button class="d-more" data-sites data-mac="' + esc(String(d.mac).toLowerCase()) + '">' + ic('globe', 'sm') +
+        pkgDeviceButtons(id, d) + (d.mac ? '<button class="d-more" data-sites data-mac="' + esc(String(d.mac).toLowerCase()) + '">' + ic('globe', 'sm') +
           ((SITES[sitesKey(id, String(d.mac).toLowerCase())] || {}).open ? 'Hide sites' : 'Show every site this device has used') + '</button>' +
           sitesPanel(id, String(d.mac).toLowerCase()) : '') +
       '</div></div>';
@@ -2473,7 +2492,7 @@ function paintApps(id) {
     (a.since ? new Date(a.since * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'tracking began') +
     ' and reset when the router restarts. "Unknown" is traffic whose name the router could not see, for example a phone using private DNS. ' +
     'Site lists show each site\'s full name; the page address after it is encrypted and never visible to the router.</div>';
-  wireHead(); wireSites(); wireChips(id, el);
+  wireHead(); wireSites(); wireChips(id, el); wirePkgDeviceButtons(id, el);
   function wireSites() {
     $$('[data-sites]', el).forEach(function (b) { b.onclick = function () { toggleSites(id, b.getAttribute('data-mac')); }; });
     $$('[data-sq]', el).forEach(function (inp) {
@@ -2856,6 +2875,303 @@ function paintFw(id) {
   $('#avatar').textContent = sn.u.charAt(0).toUpperCase();
   snapShown = snapShow(sn);
 })();
+/* ---- Claude connections and packages (portal/claude_lib.php, mcp.php, pkg.php; docs/16-claude-access.md) ----------
+   Keys let Claude act as this account within the scopes ticked. Packages are buttons and screens Claude made for this
+   account: each runs in a sandboxed frame (pkg.php), and talks to this page by postMessage; the page checks nothing
+   itself but forwards every call to portal.php/bridge, which checks it against the package's manifest and runs it as
+   the person viewing. ?safe=1 loads no packages at all. */
+var SAFE = /[?&]safe=1(&|$)/.test(location.search);
+var PKGS = [], PKG_SIG = '', pkgFrames = [], pkgRouterKey = '';
+var SCOPE_TXT = {
+  'routers:read': ['See routers', 'status, lines, settings'],
+  'devices:read': ['See devices', 'names, data use, sites visited'],
+  'devices:write': ['Change devices', 'rename, limit, pause, sign out'],
+  'routers:write': ['Change router settings', 'lines, Wi-Fi, blocking, break times'],
+  'packages:write': ['Make packages', 'custom buttons and screens for this account'],
+  'sharing:write': ['Share routers', 'not used yet']
+};
+function dlgShell(title, wide) {
+  var wrap = document.createElement('div');
+  wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-modal', 'true');
+  wrap.style.cssText = 'position:fixed;inset:0;z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(10,14,20,.55)';
+  wrap.innerHTML = '<div class="glass" style="max-width:' + (wide || 600) + 'px;width:100%;padding:20px 22px;border-radius:16px;max-height:92vh;overflow:auto">' +
+    '<div style="display:flex;align-items:center;gap:10px;margin:0 0 10px"><h3 style="margin:0;font-size:18px;flex:1" data-dt></h3><button class="btn sm" data-dclose>Close</button></div><div data-db></div></div>';
+  wrap.querySelector('[data-dt]').textContent = title;
+  function close() { document.removeEventListener('keydown', onkey); wrap.remove(); }
+  function onkey(e) { if (e.key === 'Escape') close(); }
+  wrap.addEventListener('click', function (e) { if (e.target === wrap) close(); });
+  wrap.querySelector('[data-dclose]').onclick = close;
+  document.addEventListener('keydown', onkey);
+  document.body.appendChild(wrap);
+  return { wrap: wrap, body: wrap.querySelector('[data-db]'), close: close };
+}
+function when2(ts) { return ts ? new Date(ts * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never'; }
+
+function claudeDialog(tab) {
+  var d = dlgShell('Claude', 680), body = d.body;
+  tab = tab || 'keys';
+  function tabs() {
+    return '<div class="ptabs" role="tablist" style="margin:0 0 14px">' + [['keys', 'Connections'], ['packages', 'Packages'], ['log', 'Activity log']].map(function (t) {
+      return '<button class="ptab' + (tab === t[0] ? ' on' : '') + '" data-ctab="' + t[0] + '">' + t[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function draw() {
+    body.innerHTML = tabs() + '<div data-cbody><div class="mix-note">Loading…</div></div>';
+    $$('[data-ctab]', body).forEach(function (b) { b.onclick = function () { tab = b.getAttribute('data-ctab'); draw(); }; });
+    var el = body.querySelector('[data-cbody]');
+    if (tab === 'keys') keysTab(el); else if (tab === 'packages') pkgsTab(el); else logTab(el, 0);
+  }
+  function keysTab(el) {
+    call('portal.php/claude-keys').then(function (j) {
+      var rows = j.keys.map(function (k) {
+        return '<div class="sh-row"><div class="sh-who"><b>' + esc(k.name) + '</b> <code style="font-size:12px;opacity:.7">' + esc(k.prefix) + '…</code>' +
+          (k.state !== 'active' ? ' <span class="tag bad">' + esc(k.state) + '</span>' : '') +
+          '<span>' + k.scopes.map(function (s) { return esc((SCOPE_TXT[s] || [s])[0]); }).join(' · ') + '</span>' +
+          '<span>' + (k.routers === null ? 'All routers' : esc(k.routers.join(', '))) + ' · ' + (k.expires ? 'until ' + esc(when2(k.expires)) : 'no expiry') +
+          ' · last used ' + esc(when2(k.last_used)) + (k.uses ? ' (' + k.uses + ' calls)' : '') + '</span></div>' +
+          '<button class="btn ghost sm" data-klog="' + k.id + '">Log</button>' +
+          (k.state === 'active' ? '<button class="btn ghost sm" data-krev="' + k.id + '">Revoke</button>' : '') + '</div>';
+      }).join('');
+      var sc = j.scopes.filter(function (s) { return s !== 'sharing:write'; }).map(function (s) {
+        var t = SCOPE_TXT[s] || [s, ''];
+        return '<label class="ck-sc"><input type="checkbox" value="' + s + '"' + (s === 'routers:read' || s === 'devices:read' ? ' checked' : '') + '> <b>' + esc(t[0]) + '</b> <small>' + esc(t[1]) + '</small></label>';
+      }).join('');
+      var rs = j.routers.map(function (r) {
+        return '<label class="ck-sc"><input type="checkbox" data-kr value="' + r.id + '" checked> ' + esc(r.name) + (r.access !== 'owner' ? ' <small>(shared with you: ' + esc(r.access) + ')</small>' : '') + '</label>';
+      }).join('');
+      el.innerHTML = '<p class="mix-note" style="margin:0 0 10px">A key lets Claude act as <b>this account</b>, only on its routers, only for what you tick. It never gets your password, SSH or the website itself. Revoke a key and it stops at once.</p>' +
+        (rows || '<div class="mix-note">No keys yet.</div>') +
+        '<div style="font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;opacity:.7;margin:16px 0 6px">New key</div>' +
+        '<input type="text" data-kname maxlength="40" placeholder="Name it, e.g. Claude on my PC" style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(100,116,139,.35);font-size:15px">' +
+        '<div style="margin:10px 0 4px;font-weight:600;font-size:13.5px">It may</div><div data-ksc>' + sc + '</div>' +
+        '<div style="margin:10px 0 4px;font-weight:600;font-size:13.5px">On these routers</div><div data-krs>' + rs + '</div>' +
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px"><select data-kdays style="padding:9px 10px;border-radius:10px;border:1px solid rgba(100,116,139,.35)">' +
+          '<option value="7">Expires in 7 days</option><option value="30" selected>Expires in 30 days</option><option value="90">Expires in 90 days</option><option value="0">Never expires</option></select>' +
+          '<button class="btn primary" data-kmake>Create key</button><span style="flex:1"></span>' + (j.keys.some(function (k) { return k.state === 'active'; }) ? '<button class="btn ghost sm" data-krevall>Revoke all keys</button>' : '') + '</div>' +
+        '<div data-kout style="margin-top:12px"></div>';
+      $$('[data-krev]', el).forEach(function (b) {
+        b.onclick = function () {
+          askConfirm({ title: 'Revoke this key?', html: 'Claude can no longer use it, from its next call on.', ok: 'Revoke' }).then(function (y) {
+            if (y) call('portal.php/claude-keys/revoke', 'POST', { id: +b.getAttribute('data-krev') }).then(function (r) { toast(r.message); draw(); }).catch(function (e) { toast(e.message, true); });
+          });
+        };
+      });
+      $$('[data-klog]', el).forEach(function (b) { b.onclick = function () { tab = 'log'; body.innerHTML = tabs() + '<div data-cbody></div>'; $$('[data-ctab]', body).forEach(function (x) { x.onclick = function () { tab = x.getAttribute('data-ctab'); draw(); }; }); logTab(body.querySelector('[data-cbody]'), +b.getAttribute('data-klog')); }; });
+      var ra = el.querySelector('[data-krevall]');
+      if (ra) ra.onclick = function () {
+        askConfirm({ title: 'Revoke every Claude key?', html: 'Claude loses access to this account at once. You can make new keys later.', ok: 'Revoke all' }).then(function (y) {
+          if (y) call('portal.php/claude-keys/revoke', 'POST', { all: true }).then(function (r) { toast(r.message); draw(); }).catch(function (e) { toast(e.message, true); });
+        });
+      };
+      el.querySelector('[data-kmake]').onclick = function () {
+        var scopes = $$('[data-ksc] input:checked', el).map(function (x) { return x.value; });
+        var rids = $$('[data-kr]', el), picked = rids.filter(function (x) { return x.checked; }).map(function (x) { return +x.value; });
+        var btn = this; btn.disabled = true;
+        call('portal.php/claude-keys', 'POST', { name: el.querySelector('[data-kname]').value, scopes: scopes,
+          router_ids: picked.length === rids.length ? null : picked, days: +el.querySelector('[data-kdays]').value }).then(function (r) {
+          var out = el.querySelector('[data-kout]'); out.innerHTML = '';
+          var p = document.createElement('p'); p.className = 'mix-note'; p.style.margin = '0 0 8px';
+          p.innerHTML = '<b>Copy it now: it is shown only once.</b> In Claude Code on your PC, run the command below once. Claude then reaches this account through the address and key, and nothing else.';
+          out.appendChild(p); out.appendChild(copyBox('Command for Claude Code', r.command)); out.appendChild(copyBox('Key', r.key)); out.appendChild(copyBox('Address', r.endpoint));
+          btn.disabled = false; el.querySelector('[data-kname]').value = '';
+        }).catch(function (e) { btn.disabled = false; toast(e.message, true); });
+      };
+    }).catch(function (e) { el.textContent = e.message; });
+  }
+  function logTab(el, kid) {
+    call('portal.php/audit' + (kid ? '?key=' + kid : '')).then(function (j) {
+      if (!j.entries.length) { el.innerHTML = '<div class="mix-note">Nothing yet. Every call Claude makes with a key, and every change a package makes, is listed here (kept 90 days).</div>'; return; }
+      el.innerHTML = '<div style="font-size:13px">' + j.entries.map(function (x) {
+        return '<div class="sh-row" style="padding:6px 0"><div class="sh-who" style="min-width:0"><b>' + esc(x.tool) + '</b> ' + (x.ok ? '' : '<span class="tag bad">refused</span> ') +
+          '<span>' + esc(when2(x.ts)) + ' · ' + esc(x.key_name || x.via) + (x.router_id ? ' · router ' + x.router_id : '') + (x.summary ? ' · ' + esc(x.summary) : '') + '</span></div></div>';
+      }).join('') + '</div>';
+    }).catch(function (e) { el.textContent = e.message; });
+  }
+  function pkgsTab(el) {
+    call('portal.php/packages').then(function (j) {
+      if (!j.packages.length) {
+        el.innerHTML = '<div class="mix-note">No packages yet. Make a key with <b>Make packages</b> ticked, connect Claude, and ask it for the button or screen you want. It saves a draft here; you look at it and make it live.</div>';
+        return;
+      }
+      el.innerHTML = '<p class="mix-note" style="margin:0 0 8px">Buttons and screens Claude made for this account. A broken one? Switch it off here, or open the site with <code>?safe=1</code> to load none.</p>' +
+        j.packages.map(function (p) {
+          var opts = p.versions.map(function (v) { return '<option value="' + v.version + '"' + (v.version === p.live_version ? ' selected' : '') + '>v' + v.version + (v.version === p.live_version ? ' (live)' : '') + ' · ' + esc(when2(v.created)) + (v.note ? ' · ' + esc(v.note.slice(0, 40)) : '') + '</option>'; }).join('');
+          return '<div class="sh-row" data-pk="' + p.id + '"><div class="sh-who"><b>' + esc(p.title) + '</b> <code style="font-size:12px;opacity:.7">' + esc(p.name) + '</code>' +
+            '<span>' + (p.live_version ? 'Live: v' + p.live_version + ' · ' + p.slots.map(function (s) { return esc(s.slot); }).join(', ') : 'Draft only: not shown to anyone yet') + '</span>' +
+            '<span><label><input type="checkbox" data-pon' + (p.enabled ? ' checked' : '') + '> On</label> &nbsp; <label><input type="checkbox" data-psh' + (p.share_with_shared ? ' checked' : '') + '> Also for people I share routers with</label></span>' +
+            '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><select data-pv>' + opts + '</select><button class="btn sm" data-ppre>Preview</button><button class="btn primary sm" data-plive>Make live</button><button class="btn ghost sm" data-pdel>Delete</button></span></div></div>';
+        }).join('');
+      j.packages.forEach(function (p) {
+        var row = el.querySelector('[data-pk="' + p.id + '"]');
+        function set(b, msg) { call('portal.php/packages/set', 'POST', Object.assign({ id: p.id }, b)).then(function () { toast(msg || 'Saved.'); loadPackages(true); draw(); }).catch(function (e) { toast(e.message, true); draw(); }); }
+        row.querySelector('[data-pon]').onchange = function () { set({ enabled: this.checked }, this.checked ? 'Switched on.' : 'Switched off.'); };
+        row.querySelector('[data-psh]').onchange = function () { set({ share_with_shared: this.checked }); };
+        row.querySelector('[data-plive]').onclick = function () {
+          var v = +row.querySelector('[data-pv]').value;
+          askConfirm({ title: 'Make v' + v + ' of ' + p.title + ' live?', html: 'It appears on your pages' + (p.share_with_shared ? ', and for people you share routers with' : '') + '. You can go back to another version here at any time.', ok: 'Make live' })
+            .then(function (y) { if (y) set({ live_version: v, enabled: true }, 'v' + v + ' is live.'); });
+        };
+        row.querySelector('[data-ppre]').onclick = function () {
+          var v = +row.querySelector('[data-pv]').value;
+          var ver = p.versions.filter(function (x) { return x.version === v; })[0] || {};
+          previewPackage({ id: p.id, name: p.name, title: p.title + ' (preview v' + v + ')', version: v, mine: true,
+                           base: 'pkg.php/' + p.token + '/' + v + '/', slots: ver.slots || [], calls: ver.calls || [] });
+        };
+        row.querySelector('[data-pdel]').onclick = function () {
+          askConfirm({ title: 'Delete ' + p.title + '?', html: 'Every version and what it stored are deleted. This cannot be undone.', ok: 'Delete' }).then(function (y) {
+            if (y) call('portal.php/packages/delete', 'POST', { id: p.id }).then(function (r) { toast(r.message); loadPackages(true); draw(); }).catch(function (e) { toast(e.message, true); });
+          });
+        };
+      });
+    }).catch(function (e) { el.textContent = e.message; });
+  }
+  draw();
+}
+
+// The owner tries a version (also a draft) before making it live: its first slot, in a dialog.
+function previewPackage(p) {
+  var slot = (p.slots && p.slots[0]) || { slot: 'page', entry: 'index.html', height: 500, label: p.title };
+  var ctx = {};
+  var sel = (lastList || []).filter(function (r) { return r.id === selId; })[0] || (lastList || [])[0];
+  if (sel) ctx.router = { id: sel.id, name: sel.name };
+  if (slot.slot === 'device.action') ctx.device = { mac: '00:00:00:00:00:00', name: 'Example device', ip: '' };
+  openPkgDialog(p, slot, ctx);
+}
+
+function pkgFrame(pkg, slot, ctx) {
+  var f = document.createElement('iframe');
+  f.setAttribute('sandbox', 'allow-scripts allow-forms');
+  f.setAttribute('referrerpolicy', 'no-referrer');
+  f.setAttribute('loading', 'lazy');
+  f.title = pkg.title;
+  f.src = pkg.base + slot.entry;
+  f.style.cssText = 'width:100%;border:0;display:block;background:transparent;height:' + (slot.height || 160) + 'px';
+  pkgFrames.push({ frame: f, pkg: pkg, slot: slot, ctx: ctx || {}, errs: [], calls: [] });
+  return f;
+}
+function openPkgDialog(pkg, slot, ctx) {
+  var d = dlgShell(slot.label || pkg.title, slot.slot === 'page' ? 1100 : 620);
+  d.body.appendChild(pkgFrame(pkg, slot, ctx));
+  return d;
+}
+function pkgCard(pkg, slot, ctx) {
+  var box = document.createElement('div');
+  box.className = 'glass pkg-card';
+  box.innerHTML = '<div class="pkg-h"><span>' + ic('sliders', 'sm') + esc(slot.label || pkg.title) + '</span>' + (pkg.mine ? '' : '<small>from the owner of a shared router</small>') + '</div>';
+  box.appendChild(pkgFrame(pkg, slot, ctx));
+  return box;
+}
+
+function loadPackages(force) {
+  var bar = $('#pkgbar');
+  if (SAFE) { bar.innerHTML = '<div class="glass pkg-safe">' + ic('alert', 'sm') + ' Safe mode: no packages are loaded on this page. <a href="' + esc(location.pathname) + '">Leave safe mode</a></div>'; return; }
+  if (!force && PKGS.loaded) return;
+  call('portal.php/packages/active').then(function (j) {
+    PKGS = j.packages; PKGS.loaded = true;
+    var sig = JSON.stringify(PKGS.map(function (p) { return [p.id, p.version, p.slots]; }));
+    if (sig === PKG_SIG) return;
+    PKG_SIG = sig; pkgRouterKey = '';
+    paintPkgBar(); paintPkgRouter();
+    Object.keys(X).forEach(function (k) { if (X[k]) X[k].aKey = null; });   // device buttons
+    if (lastList) Object.keys(X).forEach(function (k) { paintApps(+k); });
+    var m = /^#pkg=([a-z0-9-]{2,40})$/.exec(location.hash || '');
+    if (m) PKGS.forEach(function (p) { if (p.name === m[1]) p.slots.forEach(function (s) { if (s.slot === 'page') openPkgDialog(p, s, {}); }); });
+  }).catch(function () {});
+}
+function paintPkgBar() {
+  var bar = $('#pkgbar'); bar.innerHTML = '';
+  var pages = [], tiles = document.createElement('div'); tiles.className = 'pkg-tiles';
+  PKGS.forEach(function (p) {
+    p.slots.forEach(function (s) {
+      if (s.slot === 'dashboard.tile') tiles.appendChild(pkgCard(p, s, {}));
+      if (s.slot === 'page') pages.push([p, s]);
+    });
+  });
+  if (pages.length) {
+    var row = document.createElement('div'); row.className = 'pkg-tools';
+    row.innerHTML = '<span>' + ic('sliders', 'sm') + 'Your tools</span>';
+    pages.forEach(function (ps) {
+      var b = document.createElement('button'); b.className = 'btn sm'; b.textContent = ps[1].label || ps[0].title;
+      b.onclick = function () { openPkgDialog(ps[0], ps[1], {}); };
+      row.appendChild(b);
+    });
+    bar.appendChild(row);
+  }
+  if (tiles.childNodes.length) bar.appendChild(tiles);
+}
+// router.card: under the selected router, outside its card (the card redraws every few seconds; a frame must not)
+function paintPkgRouter() {
+  var el = $('#pkgrouter'); if (!el || SAFE) return;
+  var sel = (lastList || []).filter(function (r) { return r.id === selId; })[0] || (lastList || [])[0];
+  var k = PKG_SIG + '|' + (sel ? sel.id : '');
+  if (k === pkgRouterKey) return;
+  pkgRouterKey = k; el.innerHTML = '';
+  if (!sel) return;
+  PKGS.forEach(function (p) {
+    p.slots.forEach(function (s) { if (s.slot === 'router.card') el.appendChild(pkgCard(p, s, { router: { id: sel.id, name: sel.name } })); });
+  });
+}
+// device.action buttons on a device row (paintApps)
+function pkgDeviceButtons(rid, d) {
+  if (SAFE || !d.mac) return '';
+  var h = '';
+  PKGS.forEach(function (p, i) {
+    p.slots.forEach(function (s, j) {
+      if (s.slot === 'device.action') h += '<button class="d-more" data-pkgact="' + i + ':' + j + '" data-mac="' + esc(String(d.mac).toLowerCase()) + '" data-dn="' + esc(d.name || '') + '" data-dip="' + esc(d.ip || '') + '">' + ic('sliders', 'sm') + esc(s.label || p.title) + '</button>';
+    });
+  });
+  return h;
+}
+function wirePkgDeviceButtons(rid, el) {
+  $$('[data-pkgact]', el).forEach(function (b) {
+    b.onclick = function () {
+      var ij = b.getAttribute('data-pkgact').split(':'), p = PKGS[+ij[0]], s = p && p.slots[+ij[1]];
+      if (!s) return;
+      var r = (lastList || []).filter(function (x) { return x.id === rid; })[0];
+      openPkgDialog(p, s, { router: { id: rid, name: r ? r.name : '' }, device: { mac: b.getAttribute('data-mac'), name: b.getAttribute('data-dn'), ip: b.getAttribute('data-dip') } });
+    };
+  });
+}
+
+window.addEventListener('message', function (e) {
+  pkgFrames = pkgFrames.filter(function (r) { return document.contains(r.frame); });
+  var rec = null;
+  pkgFrames.forEach(function (r) { if (r.frame.contentWindow === e.source) rec = r; });
+  if (!rec) return;
+  var m = e.data;
+  if (!m || typeof m !== 'object') return;
+  var win = rec.frame.contentWindow;
+  function reply(id, ok, val) { if (id) win.postMessage(ok ? { type: 'baytaar:result', id: id, ok: true, result: val } : { type: 'baytaar:result', id: id, ok: false, error: String(val) }, '*'); }
+  if (m.type === 'baytaar:ready') {
+    win.postMessage({ type: 'baytaar:init', context: { slot: rec.slot.slot, package: { name: rec.pkg.name, title: rec.pkg.title, version: rec.pkg.version },
+      router: rec.ctx.router || null, device: rec.ctx.device || null, viewer: { owner_of_package: !!rec.pkg.mine } } }, '*');
+    return;
+  }
+  if (m.type === 'baytaar:error') {
+    var now = Date.now();
+    rec.errs = rec.errs.filter(function (t) { return now - t < 60000; }); rec.errs.push(now);
+    if (rec.errs.length >= 5 && !rec.off) {
+      rec.off = true;
+      var note = document.createElement('div'); note.className = 'mix-note'; note.style.padding = '10px 14px';
+      note.textContent = rec.pkg.title + ' kept failing, so it was switched off on this page. Last error: ' + String(m.message || '').slice(0, 160);
+      rec.frame.replaceWith(note);
+    }
+    return;
+  }
+  if (m.type !== 'baytaar:call') return;
+  var c = String(m.call || ''), a = (m.args && typeof m.args === 'object') ? m.args : {};
+  if (c === 'resize') { var h = Math.max(40, Math.min(2400, parseInt(a.height, 10) || 0)); if (h) rec.frame.style.height = h + 'px'; reply(m.id, true, { height: h }); return; }
+  if (c === 'toast') { toast(rec.pkg.title + ': ' + String(a.text || '').slice(0, 200)); reply(m.id, true, true); return; }
+  if (c === 'confirm') { askConfirm({ title: String(a.title || rec.pkg.title).slice(0, 80), html: esc(String(a.text || '').slice(0, 600)), ok: 'OK' }).then(function (y) { reply(m.id, true, !!y); }); return; }
+  var t = Date.now(); rec.calls = rec.calls.filter(function (x) { return t - x < 10000; });
+  if (rec.calls.length >= 30) { reply(m.id, false, 'Too many calls from this package. Slow down.'); return; }
+  rec.calls.push(t);
+  call('portal.php/bridge', 'POST', { pkg: rec.pkg.id, version: rec.pkg.version, call: c, args: a })
+    .then(function (j) { reply(m.id, true, j.result); })
+    .catch(function (err) { reply(m.id, false, err.message); });
+});
+$('#claudebtn').onclick = function () { claudeDialog('keys'); };
+
 function checkMe() {
   call('portal.php/me').then(function (j) {
     if (snapShown && $('#who').textContent !== j.user.email) { snapClear(); snapShown = false; X = {}; }

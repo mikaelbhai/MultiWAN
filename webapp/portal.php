@@ -12,6 +12,7 @@
 require __DIR__ . '/../portal/lib.php';
 require __DIR__ . '/../portal/activity_lib.php';
 require __DIR__ . '/../portal/caps_lib.php';
+require __DIR__ . '/../portal/claude_lib.php';
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $route  = $_SERVER['PATH_INFO'] ?? '';
@@ -168,6 +169,103 @@ switch ("$method $route") {
             $pdo->prepare('UPDATE invites SET used_by = ?, used_at = ? WHERE id = ?')->execute([$u['id'], time(), $iv['id']]);
         });
         json_out(200, ['ok' => true, 'message' => 'You can now ' . ($iv['role'] === 'view' ? 'view ' : 'manage ') . ($iv['label'] ?: 'the shared routers') . '.']);
+
+    // ---- Claude connections: keys that let Claude act as this account, within the scopes ticked (portal/claude_lib.php) ----
+    case 'GET /claude-keys': {
+        $u = require_user();
+        $host = strtolower(explode(':', $_SERVER['HTTP_HOST'] ?? '')[0]);
+        $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+        json_out(200, ['ok' => true, 'keys' => ck_list($u), 'scopes' => CK_SCOPES, 'endpoint' => 'https://' . $host . $dir . '/mcp.php',
+                       'routers' => array_map(function ($r) { return ['id' => (int) $r['id'], 'name' => $r['name'], 'access' => $r['access'] ?? 'owner']; }, routers_of($u))]);
+    }
+    case 'POST /claude-keys': {
+        $u = require_user();
+        $b = read_json_body(4096);
+        try {
+            [$id, $key] = ck_create($u, (string) ($b['name'] ?? ''), (array) ($b['scopes'] ?? []),
+                                    isset($b['router_ids']) && is_array($b['router_ids']) ? $b['router_ids'] : null, (int) ($b['days'] ?? 30));
+        } catch (BtError $e) { fail(400, $e->getMessage()); }
+        audit($u, ['id' => $id], 'website', 'key_created', null, (string) ($b['name'] ?? ''), true);
+        $host = strtolower(explode(':', $_SERVER['HTTP_HOST'] ?? '')[0]);
+        $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+        $ep ='https://' . $host . $dir . '/mcp.php';
+        json_out(200, ['ok' => true, 'id' => $id, 'key' => $key, 'endpoint' => $ep,
+                       'command' => 'claude mcp add --transport http baytaar ' . $ep . ' --header "Authorization: Bearer ' . $key . '"']);
+    }
+    case 'POST /claude-keys/revoke': {
+        $u = require_user();
+        $b = read_json_body(1024);
+        $pdo = claude_db();
+        if (!empty($b['all'])) {
+            db_retry(function () use ($pdo, $u) { $pdo->prepare('UPDATE claude_keys SET revoked = 1 WHERE user_id = ?')->execute([$u['id']]); });
+            json_out(200, ['ok' => true, 'message' => 'Every Claude key of this account is revoked.']);
+        }
+        $id = (int) ($b['id'] ?? 0);
+        db_retry(function () use ($pdo, $u, $id) { $pdo->prepare('UPDATE claude_keys SET revoked = 1 WHERE id = ? AND user_id = ?')->execute([$id, $u['id']]); });
+        json_out(200, ['ok' => true, 'message' => 'Key revoked. Claude can no longer use it.']);
+    }
+    case 'GET /audit': {
+        $u = require_user();
+        $kid = (int) ($_GET['key'] ?? 0);
+        $sql = 'SELECT a.ts, a.via, a.tool, a.router_id, a.summary, a.ok, a.ip, k.name AS key_name FROM audit_log a LEFT JOIN claude_keys k ON k.id = a.key_id WHERE a.user_id = ?';
+        $args = [$u['id']];
+        if ($kid) { $sql .= ' AND a.key_id = ?'; $args[] = $kid; }
+        $st = claude_db()->prepare($sql . ' ORDER BY a.id DESC LIMIT 300'); $st->execute($args);
+        json_out(200, ['ok' => true, 'entries' => $st->fetchAll()]);
+    }
+
+    // ---- packages: custom buttons and screens Claude made for this account ----
+    case 'GET /packages': {
+        $u = require_user();
+        json_out(200, ['ok' => true, 'packages' => pkg_list($u)]);
+    }
+    case 'GET /packages/active': {
+        $u = require_user();
+        json_out(200, ['ok' => true, 'packages' => pkg_active($u)]);
+    }
+    case 'POST /packages/set': {
+        // {id, enabled?, share_with_shared?, live_version?}: the owner switches a package on/off, shares it, publishes or rolls back
+        $u = require_user();
+        $b = read_json_body(1024);
+        $st = claude_db()->prepare('SELECT * FROM packages WHERE id = ? AND user_id = ?'); $st->execute([(int) ($b['id'] ?? 0), $u['id']]);
+        $p = one($st);
+        if (!$p) fail(404, 'No such package on this account.');
+        $set = [];
+        if (isset($b['enabled'])) $set['enabled'] = $b['enabled'] ? 1 : 0;
+        if (isset($b['share_with_shared'])) $set['share_with_shared'] = $b['share_with_shared'] ? 1 : 0;
+        if (isset($b['live_version'])) {
+            if (!pkg_version((int) $p['id'], (int) $b['live_version'])) fail(404, 'No such version.');
+            $set['live_version'] = (int) $b['live_version'];
+        }
+        if (!$set) fail(400, 'Nothing to change.');
+        db_retry(function () use ($set, $p) {
+            $cols = implode(', ', array_map(function ($c) { return "$c = ?"; }, array_keys($set)));
+            claude_db()->prepare("UPDATE packages SET $cols, updated = ? WHERE id = ?")->execute(array_merge(array_values($set), [time(), $p['id']]));
+        });
+        audit($u, null, 'website', 'package_set', null, $p['name'] . ' ' . json_encode($set), true);
+        json_out(200, ['ok' => true, 'message' => 'Saved.']);
+    }
+    case 'POST /packages/delete': {
+        $u = require_user();
+        $b = read_json_body(1024);
+        $id = (int) ($b['id'] ?? 0);
+        $pdo = claude_db();
+        db_retry(function () use ($pdo, $id, $u) {
+            $pdo->prepare('DELETE FROM package_store WHERE package_id IN (SELECT id FROM packages WHERE id = ? AND user_id = ?)')->execute([$id, $u['id']]);
+            $pdo->prepare('DELETE FROM package_versions WHERE package_id IN (SELECT id FROM packages WHERE id = ? AND user_id = ?)')->execute([$id, $u['id']]);
+            $pdo->prepare('DELETE FROM packages WHERE id = ? AND user_id = ?')->execute([$id, $u['id']]);
+        });
+        json_out(200, ['ok' => true, 'message' => 'Package deleted.']);
+    }
+    case 'POST /bridge': {
+        // one call from a package frame: {pkg, version, call, args}, run as the signed-in viewer
+        $u = require_user();
+        $b = read_json_body(65536);
+        try {
+            $res = pkg_bridge($u, (int) ($b['pkg'] ?? 0), (int) ($b['version'] ?? 0), (string) ($b['call'] ?? ''), is_array($b['args'] ?? null) ? $b['args'] : []);
+        } catch (BtError $e) { json_out(200, ['ok' => false, 'error' => $e->getMessage()]); }
+        json_out(200, ['ok' => true, 'result' => $res]);
+    }
 
     case 'GET /link-info':
         // The code the Windows installer shows: is it real, and still waiting? (Before the person presses Connect.)
