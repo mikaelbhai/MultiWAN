@@ -1826,6 +1826,9 @@ api_fw_settings() {
     if [ -n "$remote" ]; then
         if [ "$remote" = "1" ]; then
             uci set firewall.admin_ui_wan.enabled='1'
+            # aim it at the panel's address NOW (a mode switch changes the LAN address)
+            local _lanip; _lanip=$(uget network.lan.ipaddr); _lanip=${_lanip%%/*}
+            [ -n "$_lanip" ] && uci set firewall.admin_ui_wan.dest_ip="$_lanip"
             log "WARNING: admin UI exposed to WAN by user request"
         else
             uci set firewall.admin_ui_wan.enabled='0'

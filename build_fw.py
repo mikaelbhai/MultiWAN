@@ -31,6 +31,8 @@ FILES = [
     ('hotplug/30-mwdrive', '/etc/hotplug.d/block/30-mwdrive', 0o644),
     # tests a line when its cable is plugged in (fills provider / public IP / location)
     ('hotplug/95-mwadmin-portdetect', '/etc/hotplug.d/iface/95-mwadmin-portdetect', 0o644),
+    # a WAN came up / changed address: the panel answers on a PRIVATE WAN address, for that network only
+    ('hotplug/96-mwwanpanel', '/etc/hotplug.d/iface/96-mwwanpanel', 0o644),
     # line up/down: outage alerts and the line history
     ('etc/mwan3.user', '/etc/mwan3.user', 0o755),
     ('etc/le-intermediates.pem', '/usr/lib/mwadmin/le-intermediates.pem', 0o644),

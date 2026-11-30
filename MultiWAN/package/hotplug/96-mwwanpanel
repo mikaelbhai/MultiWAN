@@ -1,0 +1,8 @@
+#!/bin/sh
+# /etc/hotplug.d/iface/96-mwwanpanel
+# A WAN came up, went down or got a new address (DHCP): open the panel on its address again, for its own
+# private network only (see /usr/lib/mwadmin/wanpanel.sh). Cheap, and it never touches fw4's own rules.
+
+case "$ACTION" in ifup|ifdown|ifupdate) ;; *) exit 0 ;; esac
+[ -x /usr/lib/mwadmin/wanpanel.sh ] || exit 0
+sh /usr/lib/mwadmin/wanpanel.sh apply >/dev/null 2>&1 &

@@ -2375,6 +2375,39 @@ function toggleSites(id, mac) {
   }).catch(function (e) { c.rows = c.rows || []; X[id].aKey = null; paintApps(id); });
 }
 
+// The router counts data per address, so a device that got a new address (or reconnected on the other band)
+// shows up twice. One row per hardware address: totals and per-app bytes added up; the connection, address and
+// name come from the row that is connected now (else the busiest one). Rows without a hardware address stay apart.
+function mergeByMac(devs) {
+  var by = {}, out = [];
+  (devs || []).forEach(function (d) {
+    var m = String(d.mac || '').toLowerCase();
+    if (!m) { out.push(d); return; }
+    var cur = by[m];
+    if (!cur) { cur = by[m] = { rows: [] }; out.push(cur); }
+    cur.rows.push(d);
+  });
+  return out.map(function (g) {
+    if (!g.rows) return g;
+    if (g.rows.length === 1) return g.rows[0];
+    var live = function (d) { return d.link === 'wifi' || d.link === 'lan'; };
+    var rank = g.rows.slice().sort(function (x, y) {
+      return (live(y) ? 1 : 0) - (live(x) ? 1 : 0) || ((y.down_bytes || 0) + (y.up_bytes || 0)) - ((x.down_bytes || 0) + (x.up_bytes || 0));
+    });
+    var m = {}; Object.keys(rank[0]).forEach(function (k) { m[k] = rank[0][k]; });
+    m.down_bytes = 0; m.up_bytes = 0; m.tracked_bytes = 0;
+    var apps = {};
+    g.rows.forEach(function (d) {
+      m.down_bytes += d.down_bytes || 0; m.up_bytes += d.up_bytes || 0; m.tracked_bytes += d.tracked_bytes || 0;
+      if (!m.name && d.name) m.name = d.name;
+      (d.apps || []).forEach(function (x) { apps[x.app] = (apps[x.app] || 0) + (x.bytes || 0); });
+    });
+    m.apps = Object.keys(apps).map(function (k) { return { app: k, bytes: apps[k] }; }).sort(function (x, y) { return y.bytes - x.bytes; });
+    if (rank[0].apps && rank[0].apps.length) m.apps = m.apps.slice(0, Math.max(rank[0].apps.length, 6));
+    return m;
+  });
+}
+
 function paintApps(id) {
   var el = $('[data-apps="' + id + '"]'); if (!el) return;
   if (el.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
@@ -2393,7 +2426,7 @@ function paintApps(id) {
     (allC.rows ? fmtN(allC.total || allC.rows.length) + ' sites used by every device on this network' : 'Every site any device on this network has used') + '</small></span>' +
     '<span class="fold-btn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></span></button>' + sitesPanel(id, '') + '</div>';
   if (!a) { el.innerHTML = head + all + '<div class="q-row muted">' + (st.offline ? 'Router is offline.' : 'Loading…') + '</div>'; wireHead(); wireSites(); return; }
-  var list = a.devices.slice().sort(function (x, y) { return (y.down_bytes + y.up_bytes) - (x.down_bytes + x.up_bytes); });
+  var list = mergeByMac(a.devices).sort(function (x, y) { return (y.down_bytes + y.up_bytes) - (x.down_bytes + x.up_bytes); });
   // two small charts: what the network's data went on, and who used the most
   var mix = {};
   list.forEach(function (d) {

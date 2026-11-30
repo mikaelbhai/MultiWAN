@@ -206,6 +206,10 @@ start_service() {
     sh /usr/lib/mwadmin/devlimit.sh apply >/dev/null 2>&1
 
     /etc/init.d/uhttpd reload
+
+    # The panel on a PRIVATE WAN address too (a router plugged into another router), for that network only.
+    # Also kept current by /etc/hotplug.d/iface/96-mwwanpanel. Backgrounded: it may reload fw4 once.
+    [ -x /usr/lib/mwadmin/wanpanel.sh ] && ( sh /usr/lib/mwadmin/wanpanel.sh apply >/dev/null 2>&1 & )
 }
 
 stop_service() {

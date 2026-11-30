@@ -206,6 +206,11 @@ apply_router2_mode() {
     if uci -q get dhcp.mwadmin_alias.ip >/dev/null; then
         uci set dhcp.mwadmin_alias.ip="${lan_ip%.*}.254"
     fi
+    # the Remote access port-forward points at the panel's LAN address: follow it too (it kept 192.168.1.1 on
+    # the first real switch, so turning Remote access on would have led nowhere)
+    if uci -q get firewall.admin_ui_wan >/dev/null; then
+        uci set firewall.admin_ui_wan.dest_ip="$lan_ip"
+    fi
 
     # DHCP server stays ON for the LAN (the default); make sure it is not switched off
     uci -q delete dhcp.lan.ignore
