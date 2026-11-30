@@ -1,0 +1,12 @@
+#!/bin/sh
+# /etc/hotplug.d/ntp/30-mwclock
+# ntpd set or confirmed the clock. These routers have no battery clock, so until now the time was only a guess (the
+# newest file in /etc). Mark the clock as right, and let events.sh work out how long the router was off.
+# (No "exit" here: hotplug-call runs the scripts of this folder one after another in the same shell.)
+case "$ACTION" in
+    step|stratum|periodic)
+        mkdir -p /tmp/mwadmin
+        [ -f /tmp/mwadmin/clock_ok ] || touch /tmp/mwadmin/clock_ok
+        [ -f /tmp/mwadmin/boot_last ] && ( sh /usr/lib/mwadmin/events.sh bootcheck >/dev/null 2>&1 & )
+        ;;
+esac

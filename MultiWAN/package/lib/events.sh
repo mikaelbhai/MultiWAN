@@ -174,17 +174,82 @@ ev_prune() {
     echo "$today" > /tmp/mwadmin-pruned
 }
 
+# A duration in words: 45 s, 12 min, 17 h 32 min, 3 days 4 h
+ev_dur() {
+    local s="$1"
+    if [ "$s" -lt 90 ]; then echo "$s s"
+    elif [ "$s" -lt 5400 ]; then echo "$(( (s + 30) / 60 )) min"
+    elif [ "$s" -lt 172800 ]; then echo "$(( s / 3600 )) h $(( (s % 3600) / 60 )) min"
+    else echo "$(( s / 86400 )) days $(( (s % 86400) / 3600 )) h"; fi
+}
+
 # Was the router off? Compare the last heartbeat with this boot.
+# These routers have no battery clock: until the internet time arrives, the clock starts at the time of the newest
+# file in /etc - usually the heartbeat itself - so "now - uptime - last heartbeat" came out as 0 min after a 17 h
+# power cut. So the last heartbeat is kept in RAM here, and the sum is made once the time is right: when ntpd says so
+# (/etc/hotplug.d/ntp/30-mwclock), or after 15 min without internet time (then the length is not known).
 ev_boot_check() {
-    local up boot last
+    local up
+    up=$(awk '{printf "%d", $1}' /proc/uptime)
+    [ "$up" -lt 600 ] || return 0
+    mkdir -p /tmp/mwadmin
+    cat "$EV_BEAT" 2>/dev/null > /tmp/mwadmin/boot_last || echo 0 > /tmp/mwadmin/boot_last
+    [ -f /tmp/mwadmin/clock_ok ] && ev_boot_finish
+    return 0
+}
+
+# $1 = "nosync" when the clock never got the internet time
+ev_boot_finish() {
+    local f=/tmp/mwadmin/boot_last.$$ last up boot off
+    mv /tmp/mwadmin/boot_last "$f" 2>/dev/null || return 0        # one writer only (ntp hotplug or the minute loop)
+    last=$(cat "$f"); rm -f "$f"
     up=$(awk '{printf "%d", $1}' /proc/uptime)
     boot=$(( $(date +%s) - up ))
-    last=$(cat "$EV_BEAT" 2>/dev/null)
-    if [ -n "$last" ] && [ "$up" -lt 600 ]; then
-        local off=$(( boot - last ))
-        [ "$off" -gt 0 ] && ev_add power warn "Router was off or restarting for about $(( off / 60 )) min (last seen $(date -d @"$last" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$last"))"
+    if [ "$1" = "nosync" ]; then
+        ev_add power warn "Router started after being off or restarting (how long is not known: it has no internet time yet)"
+        return 0
     fi
-    [ "$up" -lt 600 ] && ev_add power info "Router started"
+    if valid_int "$last" && [ "$last" -gt 0 ]; then
+        off=$(( boot - last ))
+        [ "$off" -gt 0 ] && ev_add_at "$boot" power warn "Router was off or restarting for about $(ev_dur "$off") (last seen $(date -d @"$last" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$last"))"
+    fi
+    ev_add_at "$boot" power info "Router started"
+}
+
+# The modes without mwan3 (Router 2, access point, node) have one uplink and nothing watched it: a drop left no trace
+# ("Internet line: 0 events"). Every 5 s: one ping to the internet (1.1.1.1, else 8.8.8.8). Down = 3 misses in a row
+# (about 15 s); then the gateway is asked too, to say where it broke. Nothing is written before the internet has been
+# reached once since start (a boot without internet is not "a drop"). Mode 1 has mwan3track for this.
+ev_uplink_watch() {
+    local fails=0 down=0 seen=0 t0=0 gw why d st=/tmp/mwadmin/uplink.state
+    mkdir -p /tmp/mwadmin
+    while true; do
+        if [ "$(cat /etc/mwadmin/mode 2>/dev/null)" = "router" ] && /etc/init.d/mwan3 enabled 2>/dev/null; then
+            echo "off: mwan3 watches the lines in this mode" > "$st"; sleep 60; continue
+        fi
+        if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+            if [ "$down" = 1 ]; then
+                d=$(( $(date +%s) - t0 )); [ "$d" -lt 0 ] && d=0
+                ev_add line info "Internet is back (it was down for about $(ev_dur "$d"))"
+                ( sh /usr/lib/mwadmin/events.sh push >/dev/null 2>&1 & )
+            fi
+            fails=0; down=0; seen=1
+            echo "up $(date +%s)" > "$st"
+        else
+            fails=$((fails + 1))
+            [ "$fails" -eq 1 ] && t0=$(( $(date +%s) - 2 ))
+            if [ "$fails" -eq 3 ] && [ "$down" = 0 ] && [ "$seen" = 1 ]; then
+                down=1
+                gw=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
+                if [ -z "$gw" ]; then why="this router has no route to the upstream router (no address from its DHCP, or the cable is out)"
+                elif ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then why="the upstream router ($gw) answers, but it has no internet itself"
+                else why="the upstream router ($gw) does not answer: its cable or Wi-Fi link, or it is off"; fi
+                ev_add_at "$t0" line warn "Internet went down: $why"
+                echo "down $t0 $why" > "$st"
+            fi
+        fi
+        sleep 5
+    done
 }
 
 # A line changed state, as mwan3 sees it ($1 wanN, $2 offline|online).
@@ -222,12 +287,18 @@ ev_line_change() {
 
 ev_watch() {
     ev_boot_check
+    ( sleep 60; ev_uplink_watch ) >/dev/null 2>&1 &
     [ "$(uget_d mwadmin.sync.track_sites 1)" = "1" ] && sh -c '. /usr/lib/mwadmin/insight.sh; apps_enable' >/dev/null 2>&1
     # heartbeat + upload, once a minute; heartbeat to flash every 5 minutes
     (
         n=0
         while true; do
             date +%s > /tmp/mwadmin-heartbeat
+            # the downtime of the last power cut, once the clock has the internet time (or never had it in 15 min)
+            if [ -f /tmp/mwadmin/boot_last ]; then
+                if [ -f /tmp/mwadmin/clock_ok ]; then ev_boot_finish
+                elif [ "$(awk '{printf "%d", $1}' /proc/uptime)" -gt 900 ]; then ev_boot_finish nosync; fi
+            fi
             [ $((n % 5)) -eq 0 ] && cp /tmp/mwadmin-heartbeat "$EV_BEAT"
             sh /usr/lib/mwadmin/events.sh push >/dev/null 2>&1
             # switches / access points / routers listed under Nodes: down for 2 min = an event
@@ -279,4 +350,6 @@ case "$1" in
     watch) ev_watch ;;
     push)  ev_push ;;
     add)   ev_add "$2" "$3" "$4" ;;
+    bootcheck) ev_boot_finish ;;                 # from /etc/hotplug.d/ntp/30-mwclock: the clock is right now
+    uplink) cat /tmp/mwadmin/uplink.state 2>/dev/null || echo "not running" ;;
 esac
