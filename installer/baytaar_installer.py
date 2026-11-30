@@ -546,6 +546,7 @@ class App(tk.Tk):
         self.next_b.configure(text="It is updating: wait for it")
 
     def n3(self): self.show(4)
+    def n5(self): self.show(6)          # install finished: on to Done (was missing, so Next did nothing)
 
     # ---- 5 settings ------------------------------------------------------------------------------------------------------
     # Only the Wi-Fi is asked. Everything else has a working default: the internet port gets its address by itself
