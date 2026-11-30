@@ -104,6 +104,7 @@ $('#login-form').addEventListener('submit', function (e) {
     session = j.session;
     saveRemoteSession(session);
     showApp();
+    if (!REMOTE) askOwnPassword(pass);
   }).catch(function (e) {
     err.textContent = e.message || 'Sign in failed.';
     err.hidden = false;
@@ -516,6 +517,7 @@ api('/status').then(function (j) {
   session = j.session;
   saveRemoteSession(session);
   showApp();
+  if (!REMOTE) askOwnPassword('');
 }).catch(function () {
   showLogin();
 });
@@ -545,3 +547,48 @@ api('/status').then(function (j) {
 })();
 
 })();
+
+/* ======================= your own router password, after the installer ======================= */
+/* The Windows installer gives the router a random password (shown once, at the end). The first sign-in here asks the
+   owner for one they will remember: the router marks it (/etc/mwadmin/password_pending, reported by /password/pending)
+   and /system/password clears the mark. Only on the router's own panel: through the website or the app nobody typed
+   the router password, so it could not be confirmed there. `current` = the password just typed (else it is asked). */
+function askOwnPassword(current) {
+  api('/password/pending').then(function (j) {
+    if (!j || !j.pending || document.getElementById('ownpw')) return;
+    var inp = 'display:block;width:100%;box-sizing:border-box;padding:11px 12px;margin:4px 0 12px;border:1px solid #cbd5e1;border-radius:10px;font:15px system-ui,sans-serif';
+    var lab = 'display:block;font-weight:600;font-size:14px';
+    var w = document.createElement('div');
+    w.id = 'ownpw';
+    w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
+    w.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,.62);display:flex;align-items:center;justify-content:center;padding:16px';
+    w.innerHTML = '<form style="background:#fff;color:#0f172a;max-width:430px;width:100%;border-radius:16px;padding:22px 22px 18px;font:15px system-ui,sans-serif;box-shadow:0 24px 60px rgba(0,0,0,.35)">' +
+      '<h2 style="margin:0 0 6px;font-size:20px">Choose your router password</h2>' +
+      '<p style="margin:0 0 16px;color:#475569;line-height:1.45">The installer gave this router a random password. Choose one you will remember: you sign in to this panel with it from now on.</p>' +
+      (current ? '' : '<label style="' + lab + '">Current password</label><input type="password" data-o autocomplete="current-password" style="' + inp + '">') +
+      '<label style="' + lab + '">New password</label><input type="password" data-n autocomplete="new-password" style="' + inp + '">' +
+      '<label style="' + lab + '">New password again</label><input type="password" data-n2 autocomplete="new-password" style="' + inp + '">' +
+      '<div data-e style="color:#b91c1c;min-height:20px;font-size:14px;margin:-4px 0 8px"></div>' +
+      '<button type="submit" data-b style="width:100%;padding:12px;border:0;border-radius:10px;background:#2563eb;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer">Save password</button></form>';
+    document.body.appendChild(w);
+    var f = w.querySelector('form'), err = f.querySelector('[data-e]'), btn = f.querySelector('[data-b]');
+    setTimeout(function () { f.querySelector(current ? '[data-n]' : '[data-o]').focus(); }, 30);
+    f.onsubmit = function (e) {
+      e.preventDefault();
+      var o = current || f.querySelector('[data-o]').value, n = f.querySelector('[data-n]').value, n2 = f.querySelector('[data-n2]').value;
+      err.textContent = '';
+      if (!o) { err.textContent = 'Enter the current password (the one the installer showed).'; return; }
+      if (n.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
+      if (n !== n2) { err.textContent = 'The two new passwords are not the same.'; return; }
+      if (n === o) { err.textContent = 'Choose a new password, not the one the installer made.'; return; }
+      btn.disabled = true; btn.textContent = 'Saving...';
+      api('/system/password', { method: 'POST', body: { old_password: o, new_password: n } }).then(function () {
+        w.remove();
+        if (typeof toast === 'function') toast('Password saved. Sign in with it from now on.');
+      }).catch(function (x) {
+        err.textContent = (x && x.message) || 'Could not save the password.';
+        btn.disabled = false; btn.textContent = 'Save password';
+      });
+    };
+  }).catch(function () {});
+}

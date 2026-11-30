@@ -217,8 +217,9 @@ $('#login-form').addEventListener('submit', function (e) {
   err.hidden = true;
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Signing in';
 
-  api('/login', { method: 'POST', body: { username: 'root', password: $('#login-pass').value } })
-    .then(function (r) { session = r.session; saveRemoteSession(session); showApp(); })
+  var typed = $('#login-pass').value;
+  api('/login', { method: 'POST', body: { username: 'root', password: typed } })
+    .then(function (r) { session = r.session; saveRemoteSession(session); showApp(); if (!REMOTE) askOwnPassword(typed); })
     .catch(function (e) { err.textContent = e.message; err.hidden = false; })
     .then(function () { loginInFlight = false; btn.disabled = false; btn.textContent = 'Sign in'; });
 });
@@ -2052,6 +2053,11 @@ views.remote = function () {
         '<label class="field"><span>API key</span><input type="password" id="cn-key" autocomplete="off" spellcheck="false" placeholder="bu…"></label></div>' +
         '<button class="btn btn-primary" id="cn-go">' + (cn.connected ? 'Connect to this website instead' : 'Connect') + '</button>' +
         '<p class="hint" id="cn-msg" style="margin-top:10px"></p>' +
+        '<div style="border-top:1px solid var(--border, #e2e8f0);margin-top:14px;padding-top:14px">' +
+          '<p class="hint" style="margin-top:0"><b>Or with your phone, no key needed:</b> show a QR code, scan it with the phone where you are ' +
+          'signed in to the website, and press <b>Connect</b> there. The router then joins your account by itself.</p>' +
+          '<button class="btn" id="cn-qr-go">Show QR code</button><div id="cn-qr-box"></div>' +
+        '</div>' +
       '</div></div>' +
       '<div class="page-head" style="margin-top:22px"><h3>Settings shared with your other router</h3></div>' +
       '<div class="card"><div class="card-body" id="pol-card"><span class="badge">checking…</span></div></div>' +
@@ -2152,6 +2158,32 @@ views.remote = function () {
       };
     }
     api('/policy').then(function (rr) { paintPolicy(rr.policy || {}, rr.archive); }).catch(function () { var el = $('#pol-card'); if (el) el.innerHTML = '<p class="hint" style="margin:0">Not available on this router yet.</p>'; });
+    // Join by QR code: the router asks the website for a code (connect.sh cn_qr_start), shows it as a QR code, and
+    // joins by itself once the owner presses Connect on the phone; this page only shows the state.
+    $('#cn-qr-go').onclick = function () {
+      var box = $('#cn-qr-box'), btn = this;
+      btn.disabled = true; box.innerHTML = '<p class="hint">Asking the website for a code…</p>';
+      api('/connect/qr', { method: 'POST', body: { site: $('#cn-site').value.trim() } }).then(function (rr) {
+        box.innerHTML = '<div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-top:12px">' +
+          '<div style="background:#fff;padding:6px;border-radius:10px;line-height:0">' + (window.qrSvg ? qrSvg(rr.url, 210) : '') + '</div>' +
+          '<div style="flex:1;min-width:220px"><p style="margin:0 0 6px">Scan it with your phone, sign in to <b>' + esc(rr.site) + '</b> if asked, ' +
+          'check that the code matches, and press <b>Connect</b>.</p>' +
+          '<p style="font:700 22px ui-monospace,Consolas,monospace;letter-spacing:.12em;margin:8px 0">' + esc(rr.code) + '</p>' +
+          '<p class="hint" id="cn-qr-state">Waiting for Connect on the phone… The code works for 10 minutes.</p>' +
+          '<p class="hint">No camera? Open <span class="mono" style="word-break:break-all">' + esc(rr.url) + '</span></p></div></div>';
+        (function poll() {
+          if (!document.getElementById('cn-qr-state')) return;            // the page was left
+          api('/connect/qr').then(function (st) {
+            var el = $('#cn-qr-state'); if (!el) return;
+            if (st.state === 'joined') { toast(st.message || 'Connected to your account.', 'ok'); views.remote(); return; }
+            if (st.state === 'failed') { el.textContent = 'Could not join: ' + (st.message || 'unknown error'); btn.disabled = false; return; }
+            if (st.state === 'expired') { el.textContent = 'The code expired. Press Show QR code again.'; btn.disabled = false; return; }
+            setTimeout(poll, 3000);
+          }).catch(function () { setTimeout(poll, 5000); });
+        })();
+      }).catch(function (e) { box.innerHTML = ''; btn.disabled = false; toast(e.message, 'error'); });
+    };
+
     $('#cn-go').onclick = function () {
       var site = $('#cn-site').value.trim(), key = $('#cn-key').value.trim(), msg = $('#cn-msg'), btn = $('#cn-go');
       if (!site || !key) { msg.textContent = 'Enter the website address and the key.'; return; }
@@ -3242,6 +3274,7 @@ api('/status').then(function (s) {
   saveRemoteSession(session);
   window.__status = s;
   showApp();
+  if (!REMOTE) askOwnPassword('');
 }).catch(function (e) { saveRemoteSession(null); showLogin(); });
 
 /* ======================= auto-reload on new deploy ======================= */
@@ -3383,3 +3416,48 @@ api('/status').then(function (s) {
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
+
+/* ======================= your own router password, after the installer ======================= */
+/* The Windows installer gives the router a random password (shown once, at the end). The first sign-in here asks the
+   owner for one they will remember: the router marks it (/etc/mwadmin/password_pending, reported by /password/pending)
+   and /system/password clears the mark. Only on the router's own panel: through the website or the app nobody typed
+   the router password, so it could not be confirmed there. `current` = the password just typed (else it is asked). */
+function askOwnPassword(current) {
+  api('/password/pending').then(function (j) {
+    if (!j || !j.pending || document.getElementById('ownpw')) return;
+    var inp = 'display:block;width:100%;box-sizing:border-box;padding:11px 12px;margin:4px 0 12px;border:1px solid #cbd5e1;border-radius:10px;font:15px system-ui,sans-serif';
+    var lab = 'display:block;font-weight:600;font-size:14px';
+    var w = document.createElement('div');
+    w.id = 'ownpw';
+    w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
+    w.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,.62);display:flex;align-items:center;justify-content:center;padding:16px';
+    w.innerHTML = '<form style="background:#fff;color:#0f172a;max-width:430px;width:100%;border-radius:16px;padding:22px 22px 18px;font:15px system-ui,sans-serif;box-shadow:0 24px 60px rgba(0,0,0,.35)">' +
+      '<h2 style="margin:0 0 6px;font-size:20px">Choose your router password</h2>' +
+      '<p style="margin:0 0 16px;color:#475569;line-height:1.45">The installer gave this router a random password. Choose one you will remember: you sign in to this panel with it from now on.</p>' +
+      (current ? '' : '<label style="' + lab + '">Current password</label><input type="password" data-o autocomplete="current-password" style="' + inp + '">') +
+      '<label style="' + lab + '">New password</label><input type="password" data-n autocomplete="new-password" style="' + inp + '">' +
+      '<label style="' + lab + '">New password again</label><input type="password" data-n2 autocomplete="new-password" style="' + inp + '">' +
+      '<div data-e style="color:#b91c1c;min-height:20px;font-size:14px;margin:-4px 0 8px"></div>' +
+      '<button type="submit" data-b style="width:100%;padding:12px;border:0;border-radius:10px;background:#2563eb;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer">Save password</button></form>';
+    document.body.appendChild(w);
+    var f = w.querySelector('form'), err = f.querySelector('[data-e]'), btn = f.querySelector('[data-b]');
+    setTimeout(function () { f.querySelector(current ? '[data-n]' : '[data-o]').focus(); }, 30);
+    f.onsubmit = function (e) {
+      e.preventDefault();
+      var o = current || f.querySelector('[data-o]').value, n = f.querySelector('[data-n]').value, n2 = f.querySelector('[data-n2]').value;
+      err.textContent = '';
+      if (!o) { err.textContent = 'Enter the current password (the one the installer showed).'; return; }
+      if (n.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
+      if (n !== n2) { err.textContent = 'The two new passwords are not the same.'; return; }
+      if (n === o) { err.textContent = 'Choose a new password, not the one the installer made.'; return; }
+      btn.disabled = true; btn.textContent = 'Saving...';
+      api('/system/password', { method: 'POST', body: { old_password: o, new_password: n } }).then(function () {
+        w.remove();
+        if (typeof toast === 'function') toast('Password saved. Sign in with it from now on.');
+      }).catch(function (x) {
+        err.textContent = (x && x.message) || 'Could not save the password.';
+        btn.disabled = false; btn.textContent = 'Save password';
+      });
+    };
+  }).catch(function () {});
+}

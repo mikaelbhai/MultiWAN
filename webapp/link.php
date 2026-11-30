@@ -28,9 +28,11 @@ if (($b['action'] ?? '') === 'start') {
     $code = '';
     for ($i = 0; $i < 8; $i++) $code .= $alpha[random_int(0, strlen($alpha) - 1)];
     $secret = bin2hex(random_bytes(24));
-    db_retry(function () use ($pdo, $code, $secret, $now, $ip) {
-        $pdo->prepare('INSERT INTO link_requests (code, secret_hash, created, expires, ip) VALUES (?, ?, ?, ?, ?)')
-            ->execute([$code, hash('sha256', $secret), $now, $now + 600, $ip]);
+    // label: a router joining by QR code from its own panel sends its name (shown on the approval page); the installer sends none
+    $label = mb_substr(trim(preg_replace('/[^\p{L}\p{N} ._-]/u', '', (string) ($b['label'] ?? ''))), 0, 40);
+    db_retry(function () use ($pdo, $code, $secret, $now, $ip, $label) {
+        $pdo->prepare('INSERT INTO link_requests (code, secret_hash, created, expires, ip, label) VALUES (?, ?, ?, ?, ?, ?)')
+            ->execute([$code, hash('sha256', $secret), $now, $now + 600, $ip, $label !== '' ? $label : null]);
     });
     $host = strtolower(explode(':', $_SERVER['HTTP_HOST'] ?? '')[0]);
     $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');

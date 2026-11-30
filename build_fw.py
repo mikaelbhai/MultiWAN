@@ -101,7 +101,8 @@ def slim(text, kind):
 def one_page():
     www = os.path.join(PKG, 'www')
     rd = lambda f: open(os.path.join(www, f), encoding='utf-8').read()
-    css, js, html = slim(rd('app.css'), 'css'), slim(rd('app.js'), 'js'), slim(rd('index.html'), 'html')
+    # qr.js (the QR code maker for joining by phone) goes in front of app.js, in the same inline script
+    css, js, html = slim(rd('app.css'), 'css'), slim(rd('qr.js') + '\n' + rd('app.js'), 'js'), slim(rd('index.html'), 'html')
     assert '</script' not in js and '</style' not in css
     try:
         import subprocess, tempfile

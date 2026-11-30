@@ -271,10 +271,11 @@ switch ("$method $route") {
         // The code the Windows installer shows: is it real, and still waiting? (Before the person presses Connect.)
         $u = require_user();
         $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) ($_GET['code'] ?? '')));
-        $st = db()->prepare('SELECT created, expires, approved FROM link_requests WHERE code = ?'); $st->execute([$code]);
+        $st = db()->prepare('SELECT created, expires, approved, label FROM link_requests WHERE code = ?'); $st->execute([$code]);
         $r = one($st);
-        if (!$r || $r['approved'] || (int) $r['expires'] < time()) fail(404, 'That code has expired or was already used. Start again in the installer.');
-        json_out(200, ['ok' => true, 'code' => substr($code, 0, 4) . '-' . substr($code, 4), 'minutes_left' => max(1, (int) ceil(((int) $r['expires'] - time()) / 60))]);
+        if (!$r || $r['approved'] || (int) $r['expires'] < time()) fail(404, 'That code has expired or was already used. Start again (installer, or the router panel\'s QR code).');
+        json_out(200, ['ok' => true, 'code' => substr($code, 0, 4) . '-' . substr($code, 4), 'label' => $r['label'] ?? null,
+                       'minutes_left' => max(1, (int) ceil(((int) $r['expires'] - time()) / 60))]);
 
     case 'POST /link-approve':
         // The signed-in person connects the installer to their account: a new API key, valid 24 hours, handed to the
@@ -286,7 +287,7 @@ switch ("$method $route") {
         $st = $pdo->prepare('SELECT * FROM link_requests WHERE code = ?'); $st->execute([$code]);
         $r = one($st);
         if (!$r || $r['approved'] || (int) $r['expires'] < time()) fail(404, 'That code has expired or was already used. Start again in the installer.');
-        [$kid, $key] = api_key_create($u, 'Windows installer ' . date('j M H:i'), time() + 86400);
+        [$kid, $key] = api_key_create($u, (!empty($r['label']) ? 'Router ' . $r['label'] . ' (QR code) ' : 'Windows installer ') . date('j M H:i'), time() + 86400);
         db_retry(function () use ($pdo, $code, $u, $key) {
             $pdo->prepare('UPDATE link_requests SET approved = ?, user_id = ?, key_plain = ? WHERE code = ? AND approved IS NULL')
                 ->execute([time(), $u['id'], $key, $code]);

@@ -2772,6 +2772,7 @@ api_password_set() {
     printf '%s\n%s\n' "$new" "$new" | passwd root >/dev/null 2>&1
     if [ $? -eq 0 ]; then
         log "root password changed via admin UI"
+        rm -f /etc/mwadmin/password_pending        # the owner chose their own (the installer's random one is gone)
         json_ok "$(jstr message 'Password changed. Existing sessions remain valid until they expire.')"
     else
         json_error "Failed to change the password."
@@ -2837,6 +2838,8 @@ api_dispatch() {
         /policy/sync:POST)        rm -f /tmp/mwadmin/policy.last /tmp/mwadmin/locks/plsync.lock 2>/dev/null; sh /usr/lib/mwadmin/policy.sh tick >/dev/null 2>&1
                                   printf '{"ok":true,"policy":%s}\n' "$(sh /usr/lib/mwadmin/policy.sh status)" ;;
         /connect:POST)            api_connect_post ;;
+        /connect/qr:POST)         api_connect_qr_post ;;
+        /connect/qr:GET)          api_connect_qr_get ;;
         /quality:GET)             api_quality_get ;;
         /quality/test:POST)       api_quality_test ;;
         /apps:GET)                api_apps_get ;;
@@ -2939,6 +2942,7 @@ api_dispatch() {
         /system:GET)              api_system_get ;;
         /system:POST)             api_system_set ;;
         /system/password:POST)    api_password_set ;;
+        /password/pending:GET)    if [ -f /etc/mwadmin/password_pending ]; then echo '{"ok":true,"pending":true}'; else echo '{"ok":true,"pending":false}'; fi ;;
         /system/reboot:POST)      api_reboot ;;
         /system/backup:GET)       api_backup ;;
         /job:GET)                 api_job_get ;;

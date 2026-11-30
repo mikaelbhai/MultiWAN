@@ -1709,17 +1709,22 @@ function copyBox(label, text) {
    #invite=TOKEN (someone shared routers with you). Kept through sign-in, then handled once. ---- */
 function linkDialog(code) {
   call('portal.php/link-info?code=' + encodeURIComponent(code)).then(function (j) {
-    return askConfirm({ title: 'Connect the router installer?',
-      html: 'The Baytaar router installer asked to use your account, <b>' + esc($('#who').textContent) + '</b>.' +
-        '<div style="margin:14px 0;text-align:center"><span style="display:inline-block;padding:10px 18px;border-radius:12px;background:rgba(15,23,42,.07);font:700 22px/1.2 ui-monospace,Consolas,monospace;letter-spacing:.12em">' + esc(j.code) + '</span></div>' +
+    var codeBox = '<div style="margin:14px 0;text-align:center"><span style="display:inline-block;padding:10px 18px;border-radius:12px;background:rgba(15,23,42,.07);font:700 22px/1.2 ui-monospace,Consolas,monospace;letter-spacing:.12em">' + esc(j.code) + '</span></div>';
+    var router = !!j.label;          // a router's own panel (QR code) names itself; the installer does not
+    return askConfirm(router ? { title: 'Add router ' + j.label + ' to your account?',
+      html: 'The router <b>' + esc(j.label) + '</b> asks to join your account, <b>' + esc($('#who').textContent) + '</b>.' + codeBox +
+        'Check that its panel shows this same code. Connect only if you opened that QR code yourself just now: the router then appears in your list and you manage it from here.',
+      ok: 'Add router' } : { title: 'Connect the router installer?',
+      html: 'The Baytaar router installer asked to use your account, <b>' + esc($('#who').textContent) + '</b>.' + codeBox +
         'Check that the installer on your PC shows this same code. Connect only if you started it yourself just now: it can then add routers to this account for the next 24 hours.',
       ok: 'Connect' }).then(function (yes) {
       if (!yes) { toast('Not connected.'); return; }
       return call('portal.php/link-approve', 'POST', { code: code }).then(function (r) {
-        tell('Connected', esc(r.message || 'Connected. You can go back to the installer.') + ' You can close this tab.');
+        if (router) { tell('Added', esc(j.label) + ' is joining your account. It shows up in your list within a minute.'); lastKey = null; setTimeout(load, 8000); }
+        else tell('Connected', esc(r.message || 'Connected. You can go back to the installer.') + ' You can close this tab.');
       });
     });
-  }).catch(function (e) { tell('The installer could not connect', esc(e.message)); });
+  }).catch(function (e) { tell('Could not connect', esc(e.message)); });
 }
 function acceptInvite(token) {
   call('portal.php/invite-accept', 'POST', { token: token }).then(function (j) {

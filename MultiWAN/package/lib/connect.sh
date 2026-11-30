@@ -107,15 +107,83 @@ cn_join() {
     json_ok "$(jstr message "Connected to $host as '$rname'. The website can now reach this router's panel over HTTPS.")$(printf ',%s,%s' "$(jstr site "$host")" "$(jnum router_id "$rid")")"
 }
 
+# ---- Join by QR code -----------------------------------------------------------------------------------------------
+# The panel shows a QR code; the owner scans it with a phone, the website opens (link.php's #link=CODE page) and they
+# press Connect, signed in. Meanwhile the router asks link.php every 3 s; once approved it receives a new API key
+# (valid 24 hours, handed out once) and joins with it like a typed key. The secret that fetches the key never leaves
+# the router; the code in the QR alone cannot. State: /tmp/mwadmin/qrlink.state (waiting / joined / expired / failed).
+CN_QR=/tmp/mwadmin/qrlink
+cn_link_post() {     # $1 host, $2 json body -> the answer of whichever link.php answers (root first, then /router/)
+    local p resp
+    for p in "" router; do
+        resp=$(curl -s -m 20 --connect-timeout 8 --cacert "$(cn_cacert)" -H 'Content-Type: application/json' -d "$2" "https://$1/${p:+$p/}link.php" 2>/dev/null)
+        printf '%s' "$resp" | jsonfilter -e '@.ok' >/dev/null 2>&1 && { printf '%s' "$resp"; return 0; }
+    done
+    return 1
+}
+
+cn_qr_start() {
+    local host="$1" resp code secret url exp
+    [ -n "$host" ] || host=$(uget mwadmin.sync.url | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*$##')
+    [ -n "$host" ] || host="baytaar.com"
+    host=$(printf '%s' "$host" | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*$##' | tr 'A-Z' 'a-z')
+    valid_host "$host" || { json_error "That does not look like a website name."; return 1; }
+    resp=$(cn_link_post "$host" "$(printf '{"action":"start","label":"%s"}' "$(json_escape "$(uget system.@system[0].hostname)")")") || {
+        json_error "Could not reach https://$host/ for a sign-in code. Does this router have internet?"; return 1; }
+    [ "$(printf '%s' "$resp" | jsonfilter -e '@.ok')" = "true" ] || { json_error "$(printf '%s' "$resp" | jsonfilter -e '@.error')"; return 1; }
+    code=$(printf '%s' "$resp" | jsonfilter -e '@.code'); secret=$(printf '%s' "$resp" | jsonfilter -e '@.secret')
+    url=$(printf '%s' "$resp" | jsonfilter -e '@.url'); exp=$(printf '%s' "$resp" | jsonfilter -e '@.expires_in')
+    printf '%s' "$secret" | grep -qE '^[a-f0-9]{48}$' || { json_error "The website's answer was not understood."; return 1; }
+    case "$url" in https://"$host"/*) ;; *) json_error "The website named an address outside itself; refusing."; return 1 ;; esac
+    mkdir -p /tmp/mwadmin
+    ( umask 077; printf '%s %s %s\n' "$host" "$secret" "$(( $(date +%s) + ${exp:-600} ))" > "$CN_QR" )
+    echo "waiting" > "$CN_QR.state"
+    # the waiting happens in the background (the panel asks /connect/qr for the state)
+    if command -v setsid >/dev/null; then ( setsid sh /usr/lib/mwadmin/connect.sh qrpoll </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1
+    else ( sh /usr/lib/mwadmin/connect.sh qrpoll </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1; fi
+    json_ok "$(jstr code "$code"),$(jstr url "$url"),$(jnum expires_in "${exp:-600}"),$(jstr site "$host")"
+}
+
+cn_qr_poll() {
+    local host secret until resp state key msg
+    read -r host secret until < "$CN_QR" 2>/dev/null || return 1
+    while [ "$(date +%s)" -lt "$until" ] && [ -f "$CN_QR" ]; do
+        # a newer QR code replaced this one: stop
+        [ "$(cut -d' ' -f2 "$CN_QR" 2>/dev/null)" = "$secret" ] || return 0
+        resp=$(cn_link_post "$host" "{\"action\":\"poll\",\"secret\":\"$secret\"}")
+        state=$(printf '%s' "$resp" | jsonfilter -e '@.state' 2>/dev/null)
+        case "$state" in
+            approved)
+                key=$(printf '%s' "$resp" | jsonfilter -e '@.key')
+                msg=$(cn_join "$host" "$key" replace)
+                rm -f "$CN_QR"
+                if printf '%s' "$msg" | grep -q '"ok":true'; then echo "joined $(printf '%s' "$msg" | jsonfilter -e '@.message')" > "$CN_QR.state"
+                else echo "failed $(printf '%s' "$msg" | jsonfilter -e '@.error')" > "$CN_QR.state"; fi
+                return 0 ;;
+            expired) break ;;
+        esac
+        sleep 3
+    done
+    rm -f "$CN_QR"; echo "expired" > "$CN_QR.state"
+}
+
+cn_qr_status() {
+    local s; s=$(cat "$CN_QR.state" 2>/dev/null)
+    json_ok "$(jstr state "${s%% *}"),$(jstr message "$([ "${s#* }" != "$s" ] && printf '%s' "${s#* }")")"
+}
+
 # API entry points (api.sh sources this file)
 api_connect_get()  { cn_status; }
 api_connect_post() { cn_join "$(bodyval site)" "$(bodyval key)" "$(bodyval replace)"; }
+api_connect_qr_post() { cn_qr_start "$(bodyval site)"; }
+api_connect_qr_get()  { cn_qr_status; }
 
 case "${0##*/}" in
     connect.sh)
         case "$1" in
             join)   shift; cn_join "$1" "$2" "$3" ;;
             status) cn_status ;;
+            qrpoll) cn_qr_poll ;;
             *)      echo "usage: connect.sh join <website> <key> [replace] | status" >&2; exit 1 ;;
         esac ;;
 esac

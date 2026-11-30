@@ -116,6 +116,8 @@ if [ -n "$ROUTER_NAME" ]; then uci set system.@system[0].hostname="$ROUTER_NAME"
 # 6. the router password (last, so nothing above needed it)
 st "password"
 printf '%s\n%s\n' "$ROUTER_PASSWORD" "$ROUTER_PASSWORD" | passwd root >> "$L" 2>&1 || fail "setting the router password"
+# a password the installer made up: the panel asks the owner for their own one at the first sign-in
+if [ "$PW_CHOOSE" = "1" ]; then mkdir -p /etc/mwadmin; touch /etc/mwadmin/password_pending; fi
 
 # 7. done: keep a copy of the log on flash, forget the secrets, restart cleanly on the new address
 cp "$L" /root/baytaar-install.log 2>/dev/null

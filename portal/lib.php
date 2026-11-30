@@ -62,6 +62,10 @@ function db(): PDO {
     $pdo->exec('CREATE TABLE IF NOT EXISTS link_requests (
         code TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, ip TEXT,
         user_id INTEGER, approved INTEGER, key_plain TEXT, delivered INTEGER)');
+    // who asked: empty = the Windows installer; else the router's own name (a router joining by QR code from its panel)
+    $lrc = [];
+    foreach ($pdo->query('PRAGMA table_info(link_requests)') as $c) $lrc[$c['name']] = true;
+    if (empty($lrc['label'])) { try { $pdo->exec('ALTER TABLE link_requests ADD COLUMN label TEXT'); } catch (Throwable $e) { /* added meanwhile */ } }
     $akc = [];
     foreach ($pdo->query('PRAGMA table_info(api_keys)') as $c) $akc[$c['name']] = true;
     if (empty($akc['expires'])) { try { $pdo->exec('ALTER TABLE api_keys ADD COLUMN expires INTEGER'); } catch (Throwable $e) { /* added meanwhile */ } }

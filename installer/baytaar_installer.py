@@ -557,7 +557,7 @@ class App(tk.Tk):
         old = getattr(self, "v", None)
         keep = lambda k, d: old[k].get() if old and k in old else d
         self.v = {k: tk.StringVar(value=keep(k, d)) for k, d in [
-            ("name", "Baytaar-%04X" % secrets.randbelow(0x10000)), ("pw", make_password()),
+            ("name", "Baytaar-%04X" % secrets.randbelow(0x10000)), ("pw", getattr(self, "made_pw", None) or self._made_pw()),
             ("ssid", "Baytaar"), ("wkey", ""), ("wan", "dhcp"), ("ip", ""), ("mask", "255.255.255.0"), ("gw", ""),
             ("dns", "1.1.1.1 8.8.8.8"), ("puser", ""), ("ppass", ""), ("lan", "192.168.20.1"), ("old", "")]}
         self.v_l2 = tk.BooleanVar(value=bool(getattr(self, "v_l2", None) and self.v_l2.get()))
@@ -589,6 +589,9 @@ class App(tk.Tk):
         if self.v_mode.get() != "router": return
         ttk.Checkbutton(self.linebox, text="A second internet line, on LAN port 1", variable=self.v_l2).pack(anchor="w", pady=(4, 0))
         ttk.Checkbutton(self.linebox, text="A third internet line, on LAN port 2", variable=self.v_l3).pack(anchor="w")
+
+    def _made_pw(self):
+        self.made_pw = make_password(); return self.made_pw
 
     def _toggle_more(self):
         self.more_open = not self.more_open; self._draw_more()
@@ -639,6 +642,7 @@ class App(tk.Tk):
         g["mode"] = self.v_mode.get()
         g["l2"] = g["mode"] == "router" and self.v_l2.get(); g["l3"] = g["mode"] == "router" and self.v_l3.get()
         g["country"] = WIFI_COUNTRY
+        g["pw_made"] = g["pw"] == getattr(self, "made_pw", None)        # kept the made-up one: the panel asks for their own
         self.state_["settings"] = g
         self.show(5)
 
@@ -703,7 +707,7 @@ class App(tk.Tk):
         env = self._mwan_env(m, g)
         ienv = "\n".join("%s=%s" % (k, sh_q(v)) for k, v in [("WEB_SITE", self.state_["site"]), ("WEB_KEY", self.state_["key"]),
                        ("ROUTER_PASSWORD", g["pw"]), ("ROUTER_NAME", g["name"]), ("FW_VERSION", vj["version"]),
-                       ("MODE", g.get("mode", "router")), ("LAN_IP", g["lan"]),
+                       ("MODE", g.get("mode", "router")), ("LAN_IP", g["lan"]), ("PW_CHOOSE", "1" if g.get("pw_made") else "0"),
                        ("LINES", 1 + int(bool(g["l2"])) + int(bool(g["l3"] and g["l2"])))]) + "\n"
         u.run("rm -rf /tmp/baytaar-install; mkdir -p /tmp/baytaar-install/config")
         for fn in sorted(os.listdir(res("config"))):
@@ -811,7 +815,8 @@ class App(tk.Tk):
         pw = g.get("pw", "")
         if pw:
             box = tk.Frame(f, bg="#f1f5f9"); box.pack(anchor="w", fill="x", pady=6)
-            ttk.Label(box, text="Router password (keep it: write it down or save it):", background="#f1f5f9").pack(anchor="w", padx=10, pady=(8, 0))
+            ttk.Label(box, text=("Router password for the first sign-in (the panel then asks you to choose your own):" if g.get("pw_made")
+                                 else "Router password (keep it):"), background="#f1f5f9").pack(anchor="w", padx=10, pady=(8, 0))
             row = tk.Frame(box, bg="#f1f5f9"); row.pack(anchor="w", padx=10, pady=(2, 8))
             tk.Label(row, text=pw, bg="#f1f5f9", fg="#0f172a", font=("Consolas", 15, "bold")).pack(side="left")
             ttk.Button(row, text="Copy", command=lambda: (self.clipboard_clear(), self.clipboard_append(pw))).pack(side="left", padx=10)
