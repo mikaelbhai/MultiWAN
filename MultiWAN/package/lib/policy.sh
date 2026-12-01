@@ -27,7 +27,16 @@ pl_set() {
 }
 pl_num() { case "$1" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 
-pl_url() { uget_d mwadmin.sync.policy_url "https://mikaelbhai.com/router/policy.php"; }
+# The website this router joined (sync.url = <site>/ingest.php) also holds its policy.php. Before Dec 1 2026 this
+# always fell back to mikaelbhai.com, so a router that joined baytaar.com sent its shared settings and USB backups
+# to a website that did not know its token (401): shared settings never reached the other routers of the place.
+pl_url() {
+    local u; u=$(uget mwadmin.sync.policy_url)
+    [ -n "$u" ] && { echo "$u"; return; }
+    u=$(uget mwadmin.sync.url)
+    case "$u" in */ingest.php) echo "${u%/ingest.php}/policy.php"; return ;; esac
+    echo "https://mikaelbhai.com/router/policy.php"
+}
 pl_cacert() {
     local b=/tmp/mwadmin-cabundle.pem
     [ -s "$b" ] || cat /etc/ssl/certs/ca-certificates.crt /usr/lib/mwadmin/le-intermediates.pem > "$b" 2>/dev/null

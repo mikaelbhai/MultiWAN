@@ -1,0 +1,145 @@
+# Handover: moving Baytaar to the main developer
+
+One-time move of everything that still runs from the owner's side (the owner's PC, the old site mikaelbhai.com and
+the owner's Claude Code session) to the main developer's account, computer and Claude Code. Written Dec 1 2026.
+
+**How to use this file:** it is the checklist for both sides. Each side ticks its boxes in a commit or a pull request
+and adds a line to the status log at the bottom. Read `CLAUDE.md` first: it is the project knowledge for a Claude Code
+session working in this repository.
+
+---
+
+## 1. What lives where
+
+| Piece | Where it is now | Where it goes |
+|---|---|---|
+| Source code | This GitHub repository. The owner's Claude Code pushes to it from the owner's PC | Same repository. The developer gets admin access, or the repository is transferred to them (step F) |
+| Website (`webapp/`, `portal/`) | baytaar.com, on the developer's host | Already there |
+| Router software downloads (`fw/`) | **mikaelbhai.com/router/fw**: the routers' built-in default (`fw.sh`, `fw_base`) | baytaar.com/fw (steps B and C) |
+| Shared settings and USB backups (`policy.php`) | Routers send them to **mikaelbhai.com/router/policy.php** (built-in default in `policy.sh`). That site does not know a baytaar.com router's token, so the answer is 401 and shared settings never reach the other routers of a place | Fixed in the next bundle: the router uses the `policy.php` of the website it joined (step C1) |
+| Website check-ins, relay, tunnels | The website each router joined (`mwadmin.sync.url`, `mwadmin.relay.url`, set by `connect.sh`) | Already baytaar.com. No routers report to mikaelbhai.com any more (its routers table was empty on Dec 1 2026) |
+| Big files: `BaytaarInstaller.exe`, `BaytaarRouter.apk` | GitHub release `downloads` of this repository | They move with the repository |
+| Windows installer (`installer/`) | Takes the router software from mikaelbhai.com (`SOFTWARE_SITE`) | baytaar.com, rebuilt after step B (step E) |
+| Android app (`android-app/`) | mikaelbhai.com is built in (`Alerts.java` `BASE`, `MainActivity.java` `HOST`) | baytaar.com, rebuilt and signed with the same key (step E) |
+| Old in-place updater (`api.sh`, `UPDATE_RAW_BASE`) | raw.githubusercontent.com/mikaelbhai/MultiWAN/main | GitHub redirects after a transfer; change it in a later bundle (step F) |
+| Build tools | The owner's PC: `build_fw.py`, `build_web.py`, `installer/build.py`, `android-app/build_apk.py` | The developer's computer. All of them are in this repository |
+
+## 2. How the two Claude Code sessions connect
+
+- **The repository is the channel.** This file holds the plan and the log. `CLAUDE.md` holds the knowledge, and
+  Claude Code loads it by itself when it opens the repository.
+- **Developer's side:** clone the repository and open it in Claude Code. To answer or ask something, open a GitHub
+  issue whose title starts with `Handover:`, or a pull request that ticks boxes here. The owner's Claude Code reads
+  them with `gh issue list` and `gh pr list` when the owner asks it to.
+- **Owner's side:** answers in the same issue or pull request, or in a commit to this file.
+- **Live router data:** both sides can read it through baytaar.com/mcp.php, each with their own Claude key
+  (docs/16). Software upgrade, reboot and passwords are deliberately left out of that API.
+- **Never put secrets in GitHub**, not even briefly. This repository is public. Section 6 lists what goes from the
+  owner to the developer directly.
+
+## 3. Steps, in order
+
+### A. Access (owner, 5 minutes)
+- [ ] Add the developer's GitHub account as a collaborator with **Admin** (repository Settings, Collaborators).
+- [ ] Send the developer the items in section 6, directly.
+
+### B. Router software on baytaar.com (developer)
+- [ ] Replace baytaar.com `fw/` with an exact copy of mikaelbhai.com/router/fw: `baytaar-fw.tar.gz` first, then
+      `version.json`. Today baytaar.com still serves 1.1.0.202611201615 (Nov 20).
+- [ ] Check it: `curl -s https://baytaar.com/fw/baytaar-fw.tar.gz | sha256sum` must equal the `sha256` in
+      `https://baytaar.com/fw/version.json`.
+- [ ] Until step G, publish every new bundle to **both** places, tarball first. The router's download uses
+      `curl` without `-L`, so a redirect from the old site does not work. It must be a real copy.
+
+### C. Routers follow the website they joined (owner's side builds it, the developer reviews it)
+- [x] **C1, shared settings:** `policy.sh` `pl_url` now uses `<site>/policy.php`, where the site is
+      `mwadmin.sync.url` without `/ingest.php`. An explicit `mwadmin.sync.policy_url` still wins, and the old address
+      is only the last fallback. In source Dec 1 2026; it ships in the next bundle.
+- [ ] **C2, software downloads: only after step B.** Make `fw_base` in `fw.sh` follow the joined site the same way.
+      If it ships before baytaar.com/fw is current, the router's `/software/check` reports the old Nov 20 version,
+      and the website's Update button offers a **downgrade**. The patch:
+
+```sh
+fw_base() {
+    local u; u=$(uget mwadmin.fw.url)
+    [ -n "$u" ] && { echo "$u"; return; }
+    u=$(uget mwadmin.sync.url)
+    case "$u" in */ingest.php) echo "${u%/ingest.php}/fw"; return ;; esac
+    echo "https://mikaelbhai.com/router/fw"
+}
+```
+
+### D. Roll out and check (either side)
+- [ ] Bring every router to the bundle with C1, then to the bundle with C2 ("Update all" on the website).
+- [ ] Check each router:
+      - `uci get mwadmin.sync.url` points at baytaar.com.
+      - `logread | grep -i policy` shows no 401.
+      - The website's router card shows the newest version from baytaar.com.
+      - "Rules for everyone" set on the main router appear on the other routers of the place.
+- [ ] Bring the routers that were offline on Dec 1 up to date too.
+
+### E. Build tools to the developer (developer, with the owner's side on hand)
+- [ ] Build a router bundle on the developer's computer: `python build_fw.py "what changed"` (section 4).
+- [ ] Windows installer: set `SOFTWARE_SITE = "baytaar.com"` in `installer/baytaar_installer.py`, then run
+      `python installer/build.py`.
+- [ ] Android app: point `BASE` and `HOST` at baytaar.com. Build with `python android-app/build_apk.py`, signed with
+      the **same** release key (section 6), or installed copies will not take the update.
+- [ ] Upload with `gh release upload downloads <file> --clobber`. Never put these on the web host: it is short on
+      space.
+
+### F. Ownership (owner)
+- [ ] Transfer the repository to the developer's account (repository Settings, Danger zone, Transfer). GitHub
+      redirects the old repository, release and raw links, as long as nobody creates a new repository with the old
+      name.
+- [ ] In the next bundle and website deploy, change the `github.com/mikaelbhai/MultiWAN` links:
+      `webapp/index.html` download links and `api.sh` `UPDATE_RAW_BASE`.
+
+### G. Retire the old site (owner, after every router has run C2 for 14 days)
+- [ ] Stop publishing to mikaelbhai.com/router/fw.
+- [ ] Revoke the Claude keys the owner made for testing, and remove the owner's deploy key from the old host.
+- [ ] Remove the server-side WAL cron on baytaar.com once every router uses the relay wake file (developer's note
+      of Dec 1).
+
+## 4. Building and publishing today
+
+- **Version:** `1.1.0.YYYYMMDDHHMM`, local time at build. `build_fw.py` stamps it.
+- **Build:** `python build_fw.py "what changed"` writes `fw/baytaar-fw.tar.gz` and
+  `fw/version.json` = `{version, sha256, size, built, notes}`. The file list is `FILES` in `build_fw.py`. A new
+  router file must be added there, or it never reaches the routers.
+- **Publish:**
+  1. Back up the live `fw/`.
+  2. Upload the tarball.
+  3. Upload `version.json`. Routers only see a version once the file it points to is there.
+  4. Check the sha256 of the live tarball.
+- **Install on a router:** `fw.sh` downloads `<fw_base>/baytaar-fw.tar.gz?v=<version>`, checks the sha256, unpacks it
+  and runs `apply.sh`. Settings are kept. A failed check changes nothing.
+- **Website Update button:**
+  1. Asks the router for `/software/check`; the router reads `<fw_base>/version.json`.
+  2. Sends `POST /software/upgrade {version, sha256}`.
+  3. Watches `/software`.
+- **Website deploy:** `webapp/*` to the web root, `portal/*` to the portal folder outside the web root. Run
+  `php -l` on every PHP file first.
+
+## 5. Things the owner's side noticed (Dec 1 2026)
+
+- baytaar.com `fw/version.json` is the Nov 20 one (step B).
+- `policy.php` and `relay.php` on baytaar.com sometimes took 27 to 30 s to answer around 20:30 PKT, even with the WAL
+  cron in place.
+- The website's router list shows an old software number for some routers. The router's own `/software` is right.
+- One router joined again under a new id and is no longer in its place. Check that it is in the right place.
+
+## 6. Handed over directly, never in GitHub
+
+- The Android release keystore and its password (`release.keystore`, `release.keystore.password.txt`). Without them,
+  people must uninstall the app to get a new version.
+- `firebase-key.json` and `google-services.json` (push alerts), if baytaar.com does not already have its own.
+- Router passwords and each router's `mwan.env`. The owner keeps these, and gives them out per router when needed.
+
+## 7. Status log
+
+| Date | Side | What |
+|---|---|---|
+| Dec 1 2026 | owner | Bundle 1.1.0.202612011313 published on mikaelbhai.com. It includes the relay wake file (3a2da17) and the provider / public IP retries. |
+| Dec 1 2026 | developer | baytaar.com server side of the wake file deployed; WAL cron as a stopgap. |
+| Dec 1 2026 | owner | 3 of the 4 routers that were online run 1313; the fourth had dropped offline by evening. The 2 offline since the morning are not updated. |
+| Dec 1 2026 | owner | C1 (shared settings follow the joined site) in source and in bundle 1.1.0.202612012036, waiting for the owner OK to publish. |
