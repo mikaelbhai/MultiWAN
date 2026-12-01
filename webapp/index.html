@@ -1558,7 +1558,12 @@ function paintPeople(lid) {
     if (!x.signed) x.waiting = true;
   });
   var rowsAll = Object.keys(by).map(function (m) { return by[m]; });
-  rowsAll.forEach(function (x) { x.label = x.person || x.name || x.host || 'Unknown device'; x.state = x.waiting ? 'wait' : (x.online ? 'on' : 'away'); });
+  // The title: the person who signed in; but a sign-in made with "Allow" only carries the device's own network name
+  // (person = host, e.g. "Baytaar-7A6B"), so then the name given to the device wins ("Podcast Floor - Linksys EA8100").
+  rowsAll.forEach(function (x) {
+    x.label = (x.person && x.person !== x.host ? x.person : (x.name || x.person || x.host)) || 'Unknown device';
+    x.state = x.waiting ? 'wait' : (x.online ? 'on' : 'away');
+  });
   var order = { wait: 0, on: 1, away: 2 };
   rowsAll.sort(function (a, b) { return order[a.state] - order[b.state] || a.label.localeCompare(b.label); });
   var n = { all: rowsAll.length, on: 0, wait: 0, away: 0 };
@@ -1585,7 +1590,8 @@ function paintPeople(lid) {
     var meta = [];
     if (x.online && x.router) meta.push('<span class="pp-where">' + ic(x.wifi ? 'wifi' : 'cable', 'sm') + '<span class="chip' + (x.role === 'main' ? ' main' : '') + '">' + esc(x.router) + '</span>' + (x.wifi ? 'Wi-Fi' : 'cable') + '</span>');
     if (x.ip) meta.push('<span><code>' + esc(x.ip) + '</code></span>');
-    if (x.person && (x.name || x.host) && (x.name || x.host) !== x.person) meta.push('<span>' + ic('devices', 'sm') + esc(x.name || x.host) + '</span>');
+    var side = [x.name, x.host].filter(function (v) { return v && v !== x.label; })[0];      // the device's other name, if any
+    if (side) meta.push('<span title="' + (side === x.name ? 'Name given to this device' : 'The device&#39;s own network name') + '">' + ic('devices', 'sm') + esc(side) + '</span>');
     if (x.phone) meta.push('<span>' + ic('phone', 'sm') + '<a href="tel:' + esc(x.phone) + '">' + esc(x.phone) + '</a></span>');
     if (when) meta.push('<span>' + ic('clock', 'sm') + 'since ' + esc(when) + '</span>');
     var act = x.state === 'wait'
