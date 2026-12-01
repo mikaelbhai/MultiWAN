@@ -52,7 +52,7 @@ session working in this repository.
       `curl` without `-L`, so a redirect from the old site does not work. It must be a real copy.
 
 ### C. Routers follow the website they joined (owner's side builds it, the developer reviews it)
-- [x] **C1, shared settings:** `policy.sh` `pl_url` now uses `<site>/policy.php`, where the site is
+- [x] **C1, shared settings (published in 1.1.0.202612012036):** `policy.sh` `pl_url` now uses `<site>/policy.php`, where the site is
       `mwadmin.sync.url` without `/ingest.php`. An explicit `mwadmin.sync.policy_url` still wins, and the old address
       is only the last fallback. In source Dec 1 2026; it ships in the next bundle.
 - [ ] **C2, software downloads: only after step B.** Make `fw_base` in `fw.sh` follow the joined site the same way.
@@ -142,4 +142,4 @@ fw_base() {
 | Dec 1 2026 | owner | Bundle 1.1.0.202612011313 published on mikaelbhai.com. It includes the relay wake file (3a2da17) and the provider / public IP retries. |
 | Dec 1 2026 | developer | baytaar.com server side of the wake file deployed; WAL cron as a stopgap. |
 | Dec 1 2026 | owner | 3 of the 4 routers that were online run 1313; the fourth had dropped offline by evening. The 2 offline since the morning are not updated. |
-| Dec 1 2026 | owner | C1 (shared settings follow the joined site) in source and in bundle 1.1.0.202612012036, waiting for the owner OK to publish. |
+| Dec 1 2026 | owner | C1 (shared settings follow the joined site) in bundle 1.1.0.202612012036, published on mikaelbhai.com/router/fw (sha256 265bde26...). Routers get it with Update. |
