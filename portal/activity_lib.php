@@ -17,6 +17,11 @@ function act_db(): PDO {
         mac TEXT, ip TEXT, name TEXT, domain TEXT, app TEXT)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS vi_r_ts ON visits (router_id, ts)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS vi_r_mac ON visits (router_id, mac, ts)');
+    // blocked = 1: the device tried to open the site and the router's block lists, ad blocker or 18+ filter refused
+    // it (routers from Dec 2026 send it). Kept with the rest, shown as "tried to open", never counted as a site used.
+    $cols = array_column($pdo->query('PRAGMA table_info(visits)')->fetchAll(), 'name');
+    if (!in_array('blocked', $cols, true)) $pdo->exec('ALTER TABLE visits ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS vi_blocked ON visits (router_id, ts) WHERE blocked = 1');
     $pdo->exec('CREATE TABLE IF NOT EXISTS app_use (router_id INTEGER NOT NULL, ts INTEGER NOT NULL,
         mac TEXT, ip TEXT, name TEXT, app TEXT, bytes INTEGER)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS au_r_ts ON app_use (router_id, ts)');

@@ -491,7 +491,7 @@ switch ("$method $route") {
             $live[$k]['last'] = max($live[$k]['last'], (int) $row['t']);
         }
         $st = $pdo->prepare('SELECT mac, ip, name, domain, app, MAX(ts) t FROM visits
-                             WHERE router_id = ? AND ts >= ? GROUP BY mac, domain ORDER BY t DESC');
+                             WHERE router_id = ? AND ts >= ? AND blocked = 0 GROUP BY mac, domain ORDER BY t DESC');
         $st->execute([$rid, $now - 180]);
         foreach ($st as $row) {
             $k = $row['mac'] ?: $row['ip'];
@@ -508,7 +508,7 @@ switch ("$method $route") {
         $devices = $st->fetchAll();
 
         // Site history, newest first
-        $sql = 'SELECT ts, mac, ip, name, domain, app FROM visits WHERE router_id = ? AND ts >= ?';
+        $sql = 'SELECT ts, mac, ip, name, domain, app, blocked FROM visits WHERE router_id = ? AND ts >= ?';
         $args = [$rid, $since];
         if ($mac !== '') { $sql .= ' AND mac = ?'; $args[] = $mac; }
         if ($q !== '')   { $sql .= ' AND (domain LIKE ? OR app LIKE ? OR name LIKE ?)'; $like = '%' . $q . '%'; array_push($args, $like, $like, $like); }
@@ -516,8 +516,16 @@ switch ("$method $route") {
         $st->execute($args);
         $visits = $st->fetchAll();
 
+        // Sites the devices tried to open and were refused (block lists, ad blocker, 18+ filter): never "used"
+        $sql = 'SELECT mac, MAX(name) name, domain, app, COUNT(*) n, MAX(ts) last FROM visits WHERE router_id = ? AND ts >= ? AND blocked = 1';
+        $args = [$rid, $since];
+        if ($mac !== '') { $sql .= ' AND mac = ?'; $args[] = $mac; }
+        $st = $pdo->prepare($sql . ' GROUP BY mac, domain ORDER BY last DESC LIMIT 300');
+        $st->execute($args);
+        $blocked = $st->fetchAll();
+
         // Most used apps in the period
-        $sql = 'SELECT app, COUNT(*) n, COUNT(DISTINCT mac) devices FROM visits WHERE router_id = ? AND ts >= ?';
+        $sql = 'SELECT app, COUNT(*) n, COUNT(DISTINCT mac) devices FROM visits WHERE router_id = ? AND ts >= ? AND blocked = 0';
         $args = [$rid, $since];
         if ($mac !== '') { $sql .= ' AND mac = ?'; $args[] = $mac; }
         $st = $pdo->prepare($sql . ' GROUP BY app ORDER BY n DESC LIMIT 20');
@@ -528,7 +536,7 @@ switch ("$method $route") {
         // (Pakistan time, which has no daylight saving)
         $bucket = $days === 1 ? 3600 : 86400;
         $tz = 18000;
-        $sql = "SELECT ((ts + $tz) / $bucket) * $bucket - $tz AS t, COUNT(*) n, COUNT(DISTINCT mac) d FROM visits WHERE router_id = ? AND ts >= ?";
+        $sql = "SELECT ((ts + $tz) / $bucket) * $bucket - $tz AS t, COUNT(*) n, COUNT(DISTINCT mac) d FROM visits WHERE router_id = ? AND ts >= ? AND blocked = 0";
         $args = [$rid, $since];
         if ($mac !== '') { $sql .= ' AND mac = ?'; $args[] = $mac; }
         $st = $pdo->prepare($sql . ' GROUP BY t ORDER BY t');
@@ -536,7 +544,7 @@ switch ("$method $route") {
         $timeline = array_map(function ($r) { return [(int) $r['t'], (int) $r['n'], (int) $r['d']]; }, $st->fetchAll());
 
         json_out(200, ['ok' => true, 'now' => $now, 'live' => array_values($live), 'devices' => $devices,
-                       'visits' => $visits, 'top' => $top, 'days' => $days, 'bucket' => $bucket, 'timeline' => $timeline]);
+                       'visits' => $visits, 'blocked' => $blocked, 'top' => $top, 'days' => $days, 'bucket' => $bucket, 'timeline' => $timeline]);
 
     case 'GET /sites':
         $u = require_user();

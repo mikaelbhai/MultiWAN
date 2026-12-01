@@ -87,6 +87,21 @@ those two files somewhere public and change the links in step F.
 - [ ] Until step G, publish every new bundle to **both** places, tarball first. The router's download uses
       `curl` without `-L`, so a redirect from the old site does not work. It must be a real copy.
 
+### B2. Website update: site history and blocked attempts (developer, before routers get the Dec 1 evening bundle)
+Routers now hand their site list to the USB drive or the website every 4 hours and then delete it. They also mark the
+lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, section "2026-12-01".
+- [ ] Deploy these files:
+      - `webapp/policy.php`: adds the 4-hour pieces together; backups can be up to 4 MB.
+      - `webapp/ingest.php`: stores the blocked flag.
+      - `webapp/portal.php`: "Tried to open, blocked" list; blocked lookups are kept out of "Most used".
+      - `webapp/activity.html`: shows that list.
+      - `webapp/app.js`, `webapp/panel.html`: the router panel's notice.
+      - `portal/activity_lib.php`: adds the `blocked` column to `visits` by itself on first use.
+      - `portal/claude_lib.php`.
+- [ ] Run `php -l` on each PHP file, then open a router's Activity page and check the new card shows.
+- Until this is deployed, routers on the new bundle still work. But each 4-hour piece **replaces** the stored day on
+  the website, so a main router's USB drive only gets the last piece of its branch routers' site lists.
+
 ### C. Routers follow the website they joined (owner's side builds it, the developer reviews it)
 - [x] **C1, shared settings (published in 1.1.0.202612012036):** `policy.sh` `pl_url` now uses `<site>/policy.php`, where the site is
       `mwadmin.sync.url` without `/ingest.php`. An explicit `mwadmin.sync.policy_url` still wins, and the old address
@@ -187,3 +202,4 @@ fw_base() {
 | Dec 1 2026 | owner | 3 of the 4 routers that were online run 1313; the fourth had dropped offline by evening. The 2 offline since the morning are not updated. |
 | Dec 1 2026 | owner | C1 (shared settings follow the joined site) in bundle 1.1.0.202612012036, published on mikaelbhai.com/router/fw (sha256 265bde26...). Routers get it with Update. |
 | Dec 1 2026 | owner | Plan changed: the developer makes their own repository (a fork, or a new one with the full history) instead of getting access to this one; this one is archived at cutover. |
+| Dec 1 2026 | owner | Site history: routers hand their site list to the USB drive or the website every 4 hours and delete it; blocked lookups are marked. Bundle 1.1.0.202612012236 built, not published. Website files in step B2 to deploy first. |

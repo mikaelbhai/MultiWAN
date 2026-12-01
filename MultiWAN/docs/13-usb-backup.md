@@ -78,3 +78,42 @@ Sites visited and app use (already uploaded to the website) are also summarised 
 Safety net (`archive.sh guard`, every 10 minutes): package lists and stray temporary files older than a day are removed;
 when the RAM disk passes 60 % the known caches (package lists, failed-upload copies, DNS query log, old activity records,
 app details) are emptied and an event says how full it was; flash above 80 % raises a warning once a day.
+
+## 2026-12-01: the site list leaves the router every 4 hours; blocked attempts
+
+**Why.** Every name a device looks up is a "site visited": about 60,000 records a day on one home router. The full list
+belongs on the website, which gets every record once a minute anyway (events.sh). The router held a second copy of the
+day (per device and site) in RAM for 3 days, only to feed the USB backup.
+
+**Now.**
+- `archive.sh` keeps the day's site list in RAM only until the next hand-over: every 4 hours, at once for a finished
+  day, early when it passes 1 MB (300 KB when it goes to the website).
+- `ar_take` moves it to `<day>.sending` with an id. The bundle carries it under `@part` (plus `@visits`, `@usage`,
+  `@blocked`). Once the drive or the website has it, `ar_done` deletes it. Something that fails stays, with the same
+  id, and is sent again first.
+- **On the drive:** `.raw/` in the day folder holds the lists as numbers. Each piece is added to them, and a piece
+  seen before (`.raw/parts`) is not counted twice. `sites-visited.tsv`, `blocked-attempts.tsv` and `app-usage.tsv`
+  are made again from `.raw/` each time.
+- **On the website** (routers with no drive, `policy.php` `archive_merge`): pieces are added to the stored day, which
+  lists them under `@merged` and has no `@part`. The main router writes that copy to its drive:
+  - it replaces the drive's lists when the drive has no piece the copy lacks;
+  - it is added to them when the two share no piece (the website started the day afresh after the main router had
+    acknowledged it).
+- **No drive and no website:** the lists and the upload spool are deleted every hour. The router panel says so on
+  Devices and on the Website page (`siteKeepNote`).
+- **Blocked attempts:** `insight.sh` marks a lookup blocked (8th field of the activity record) when the answer was this
+  router's block (`config ... is 0.0.0.0 / :: / NXDOMAIN / the block page`) or a family-filter block page
+  (CleanBrowsing 185.228.168.254 or `100::`, OpenDNS 146.112.61.104-110). An NXDOMAIN from upstream is not a block.
+  - **Website:** they go in `visits` with `blocked = 1`, never in `site_totals`, "Most used" or the chart. The
+    activity page lists them as "Tried to open, blocked".
+  - **Drive:** they go to `blocked-attempts.tsv`.
+
+**Order of upgrades.** Deploy the website first (`policy.php`, `ingest.php`, `portal.php`, `activity.html`,
+`portal/activity_lib.php`, `portal/claude_lib.php`).
+- A router on this software that sends to an older website still works: its blocked flag is ignored there, and those
+  lookups count as visits, as before.
+- But an older website stores each 4-hour piece **in place of** the day, so the main router's drive gets only the last
+  piece of the branch routers' site lists until the website is updated.
+
+Tested with stub `uci` on GNU tools (blocked marks, hand-over, repeat pieces, adding, the website copy both ways,
+nothing kept without drive or website), plus `php -l` and an `archive_merge` test. Not yet on a router (BusyBox).

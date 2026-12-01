@@ -277,12 +277,12 @@ function bt_call(array $user, ?array $key, string $call, array $a, ?array $limit
             ck_need($key, 'devices:read');
             $r = bt_router($user, $key, $a['router'] ?? 0, false);
             $days = max(1, min(KEEP_DAYS, (int) ($a['days'] ?? 1)));
-            $sql = 'SELECT ts, mac, ip, name, domain, app FROM visits WHERE router_id = ? AND ts >= ?';
+            $sql = 'SELECT ts, mac, ip, name, domain, app, blocked FROM visits WHERE router_id = ? AND ts >= ?';
             $args = [(int) $r['id'], time() - $days * 86400];
             if (!empty($a['mac'])) { $sql .= ' AND mac = ?'; $args[] = bt_mac((string) $a['mac']); }
             $st = act_db()->prepare($sql . ' ORDER BY ts DESC LIMIT 400'); $st->execute($args);
             $visits = $st->fetchAll();
-            $tq = act_db()->prepare('SELECT app, COUNT(*) n, COUNT(DISTINCT mac) devices FROM visits WHERE router_id = ? AND ts >= ?' . (!empty($a['mac']) ? ' AND mac = ?' : '') . ' GROUP BY app ORDER BY n DESC LIMIT 20');
+            $tq = act_db()->prepare('SELECT app, COUNT(*) n, COUNT(DISTINCT mac) devices FROM visits WHERE router_id = ? AND ts >= ? AND blocked = 0' . (!empty($a['mac']) ? ' AND mac = ?' : '') . ' GROUP BY app ORDER BY n DESC LIMIT 20');
             $tq->execute($args);
             return ['router' => (int) $r['id'], 'days' => $days, 'top_apps' => $tq->fetchAll(), 'recent_visits' => $visits];
         }

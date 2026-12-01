@@ -104,7 +104,7 @@ ev_push() {
         printf '],"activity":['
         [ -s "$act" ] && awk -F'\t' 'BEGIN{ORS=""} {
             for (i=1;i<=NF;i++) { gsub(/\\/,"",$i); gsub(/"/,"",$i); gsub(/[\001-\037]/,"",$i) }
-            printf "%s[\"%s\",%d,\"%s\",\"%s\",\"%s\",\"%s\",%d]", (NR>1?",":""), $1, $2, $3, $4, $5, $6, $7 }' "$act"
+            printf "%s[\"%s\",%d,\"%s\",\"%s\",\"%s\",\"%s\",%d,%d]", (NR>1?",":""), $1, $2, $3, $4, $5, $6, $7, $8 }' "$act"
         printf '],"devices":'
         rm -f "$MW_RUN/devices.now.new"; : > "$MW_RUN/devices.now.new"
         ev_devices_json

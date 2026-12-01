@@ -57,50 +57,95 @@ ar_seen() {
                    if ($2 != "") ip[$1] = $2; if ($3 != "") ho[$1] = $3; if ($4 != "") na[$1] = $4; wi[$1] = $5 }
         END { for (m in fi) print m, fi[m], la[m], ip[m], ho[m], na[m], wi[m] }' "$f" "$cur" > "$f.new" && mv "$f.new" "$f"
     # RAM only: drop days the router no longer keeps
-    for dir in "$AR_SEEN" "$AR_VIS" "$AR_USE"; do
+    for dir in "$AR_SEEN" "$AR_VIS" "$AR_USE" "$AR_BLK" "$AR_PART"; do
         ls "$dir" 2>/dev/null | while read -r x; do
-            [ "${x%.tsv}" -lt "$(ar_days_back $AR_KEEP)" ] 2>/dev/null && rm -f "$dir/$x"
+            [ "${x%%.*}" -lt "$(ar_days_back $AR_KEEP)" ] 2>/dev/null && rm -f "$dir/$x"
         done
     done
 }
 
 # ---- sites visited and app use, per device and day (RAM), from the activity records the upload sends -----------------
-# record: kind <TAB> ts <TAB> mac <TAB> ip <TAB> name <TAB> site-or-app <TAB> bytes     (kind v = visit, u = app use)
-AR_VIS="$MW_RUN/visits"; AR_USE="$MW_RUN/usage"
+# record: kind <TAB> ts <TAB> mac <TAB> ip <TAB> name <TAB> site-or-app <TAB> bytes [<TAB> blocked]
+#         (kind v = visit, u = app use; blocked = 1 for a lookup the block lists or the 18+ filter refused)
+# The RAM copy is only a staging area for the USB backup: every 4 hours (and at the end of a day) it is handed to the
+# USB drive or the website and deleted here (ar_take / ar_done), so the router never holds more than ~4 hours of it.
+# The full list itself lives on the website (every record is uploaded once a minute by events.sh).
+AR_VIS="$MW_RUN/visits"; AR_USE="$MW_RUN/usage"; AR_BLK="$MW_RUN/blocked"; AR_PART="$MW_RUN/arpart"
+AR_CHUNK=14400                         # seconds between hand-overs of the site list
+ACT_SPOOL=/tmp/mwadmin-activity.spool  # written by insight.sh; events.sh uploads it when the website is connected
+# merge two visit lists (mac site first last times ip name) / two app-use lists (mac app bytes ip name)
+ar_mvis() {
+    awk -F'\t' -v OFS='\t' 'NF >= 5 { k = $1 SUBSEP $2; if (!(k in fi) || $3 < fi[k]) fi[k] = $3; if ($4 > la[k]) la[k] = $4; n[k] += $5
+                                      if ($6 != "") ip[k] = $6; if ($7 != "") na[k] = $7 }
+        END { for (k in fi) { split(k, p, SUBSEP); print p[1], p[2], fi[k], la[k], n[k], ip[k], na[k] } }' "$@" 2>/dev/null
+}
+ar_muse() {
+    awk -F'\t' -v OFS='\t' 'NF >= 3 { k = $1 SUBSEP $2; b[k] += $3; if ($4 != "") ip[k] = $4; if ($5 != "") na[k] = $5 }
+        END { for (k in b) { split(k, p, SUBSEP); print p[1], p[2], b[k], ip[k], na[k] } }' "$@" 2>/dev/null
+}
+# a short lock between the minute writer (ar_visits) and the hand-over (ar_take): both only move files, so it is
+# held for well under a second; the writer waits for it rather than lose a minute
+ar_vlock() { local i=0; while ! lock_acquire arvis; do i=$((i + 1)); [ $i -ge 20 ] && return 1; sleep 1; done; }
 ar_visits() {    # <activity file>
     local f="$1" t d
     [ -s "$f" ] || return 0
-    mkdir -p "$AR_VIS" "$AR_USE"; t="$PL_TMP/act.$$"; mkdir -p "$PL_TMP"
+    mkdir -p "$AR_VIS" "$AR_USE" "$AR_BLK"; t="$PL_TMP/act.$$"; mkdir -p "$PL_TMP"
     awk -F'\t' -v OFS='\t' '$2 ~ /^[0-9]+$/ && ($1 == "v" || $1 == "u") { print strftime("%Y%m%d", $2), $0 }' "$f" > "$t"
+    ar_vlock || { rm -f "$t"; return 1; }
     for d in $(cut -f1 "$t" | sort -u); do
         case "$d" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) continue ;; esac
-        touch "$AR_VIS/$d.tsv" "$AR_USE/$d.tsv"
-        # visits: mac site first last times ip name
-        awk -F'\t' -v OFS='\t' -v d="$d" '
-            FILENAME == ARGV[1] { k = $1 SUBSEP $2; fi[k] = $3; la[k] = $4; n[k] = $5; ip[k] = $6; na[k] = $7; next }
-            $1 == d && $2 == "v" && $7 != "" { k = $4 SUBSEP $7; if (!(k in fi) || $3 < fi[k]) fi[k] = $3; if ($3 > la[k]) la[k] = $3; n[k]++
-                                               if ($5 != "") ip[k] = $5; if ($6 != "") na[k] = $6 }
-            END { for (k in fi) { split(k, p, SUBSEP); print p[1], p[2], fi[k], la[k], n[k], ip[k], na[k] } }' "$AR_VIS/$d.tsv" "$t" > "$AR_VIS/$d.tsv.new" &&
-            mv "$AR_VIS/$d.tsv.new" "$AR_VIS/$d.tsv"
+        touch "$AR_VIS/$d.tsv" "$AR_USE/$d.tsv" "$AR_BLK/$d.tsv"
+        # visits: mac site first last times ip name (blocked lookups go to their own list, same columns)
+        awk -F'\t' -v OFS='\t' -v d="$d" '$1 == d && $2 == "v" && $7 != "" && $9 != "1" { print $4, $7, $3, $3, 1, $5, $6 }' "$t" |
+            ar_mvis "$AR_VIS/$d.tsv" - > "$AR_VIS/$d.tsv.new" && mv "$AR_VIS/$d.tsv.new" "$AR_VIS/$d.tsv"
+        awk -F'\t' -v OFS='\t' -v d="$d" '$1 == d && $2 == "v" && $7 != "" && $9 == "1" { print $4, $7, $3, $3, 1, $5, $6 }' "$t" |
+            ar_mvis "$AR_BLK/$d.tsv" - > "$AR_BLK/$d.tsv.new" && mv "$AR_BLK/$d.tsv.new" "$AR_BLK/$d.tsv"
         # app use: mac app bytes ip name
-        awk -F'\t' -v OFS='\t' -v d="$d" '
-            FILENAME == ARGV[1] { k = $1 SUBSEP $2; b[k] = $3; ip[k] = $4; na[k] = $5; next }
-            $1 == d && $2 == "u" && $7 != "" { k = $4 SUBSEP $7; b[k] += $8; if ($5 != "") ip[k] = $5; if ($6 != "") na[k] = $6 }
-            END { for (k in b) { split(k, p, SUBSEP); print p[1], p[2], b[k], ip[k], na[k] } }' "$AR_USE/$d.tsv" "$t" > "$AR_USE/$d.tsv.new" &&
-            mv "$AR_USE/$d.tsv.new" "$AR_USE/$d.tsv"
+        awk -F'\t' -v OFS='\t' -v d="$d" '$1 == d && $2 == "u" && $7 != "" { print $4, $7, $8, $5, $6 }' "$t" |
+            ar_muse "$AR_USE/$d.tsv" - > "$AR_USE/$d.tsv.new" && mv "$AR_USE/$d.tsv.new" "$AR_USE/$d.tsv"
     done
+    lock_release arvis
     rm -f "$t"
 }
 
+# ---- the hand-over: a day's site list leaves the router in chunks ----------------------------------------------------
+# ar_take moves what was collected so far into "<day>.sending" and gives it an id; the next records start a fresh file.
+# A chunk that could not be delivered stays as it is (same id) and is sent again first, so a receiver that did get it
+# can tell it is a repeat and does not count it twice. ar_done deletes it once the drive or the website has it.
+ar_take() {      # <YYYYMMDD>
+    local d="$1" dir any=0
+    mkdir -p "$AR_PART" "$AR_VIS" "$AR_USE" "$AR_BLK"
+    [ -s "$AR_PART/$d.id" ] && return 0
+    ar_vlock || return 1
+    for dir in "$AR_VIS" "$AR_USE" "$AR_BLK"; do
+        [ -s "$dir/$d.tsv" ] && { mv "$dir/$d.tsv" "$dir/$d.sending"; any=1; }
+        rm -f "$dir/$d.tsv"
+    done
+    [ $any -eq 1 ] && echo "$d-$(date +%s)-$$" > "$AR_PART/$d.id"
+    lock_release arvis
+    return 0
+}
+ar_done() {      # <YYYYMMDD>
+    rm -f "$AR_VIS/$1.sending" "$AR_USE/$1.sending" "$AR_BLK/$1.sending" "$AR_PART/$1.id"
+}
+ar_forget() {    # nowhere to keep it: the site lists are not held on the router
+    rm -rf "$AR_VIS" "$AR_USE" "$AR_BLK" "$AR_PART"
+}
+
 # ---- one day, as one text bundle -----------------------------------------------------------------------------------
+# @part (since Dec 2026): @visits, @usage and @blocked hold only the chunk named on the line under @part (or nothing),
+# to be ADDED to what the receiver already has for that day. A bundle without @part (older routers, and the website's
+# own merged copy) holds the whole day.
 ar_build() {     # <YYYYMMDD>
     local d="$1"
     echo "# baytaar-archive 1 $d"
     echo "@events";   awk -F'|' -v d="$d" '$1 ~ /^[0-9]+$/ && strftime("%Y%m%d", $1) == d' /etc/mwadmin/events.log 2>/dev/null
     echo "@lines";    cat /etc/mwadmin/history/*.log 2>/dev/null | awk -F'|' -v d="$d" '$1 ~ /^[0-9]+$/ && strftime("%Y%m%d", $1) == d'
     echo "@devices";  cat "$AR_SEEN/$d.tsv" 2>/dev/null
-    echo "@visits";   cat "$AR_VIS/$d.tsv" 2>/dev/null
-    echo "@usage";    cat "$AR_USE/$d.tsv" 2>/dev/null
+    echo "@part";     cat "$AR_PART/$d.id" 2>/dev/null
+    echo "@visits";   cat "$AR_VIS/$d.sending" 2>/dev/null
+    echo "@usage";    cat "$AR_USE/$d.sending" 2>/dev/null
+    echo "@blocked";  cat "$AR_BLK/$d.sending" 2>/dev/null
     echo "@signins";  cat /etc/mwadmin/guests 2>/dev/null
     echo "@requests"; cat /etc/mwadmin/site_requests 2>/dev/null
     echo "@freetime"; awk -F'\t' -v d="$d" '$2 == d' /etc/mwadmin/pause_use 2>/dev/null
@@ -122,11 +167,45 @@ ar_write() {     # <backup folder> <router name> <YYYYMMDD> <bundle file>
       pl_section "$f" devices | awk -F'\t' -v OFS='\t' '{ print $1, strftime("%H:%M", $2), strftime("%H:%M", $3), $4, $5, $6, ($7 == 1 ? "Wi-Fi" : "cable") }' | sort -t"$TAB" -k2
     } > "$dir/devices.tsv.tmp" && mv "$dir/devices.tsv.tmp" "$dir/devices.tsv" || return 1
     if grep -qx '@visits' "$f"; then
+        # the day's lists, machine-readable, kept next to the readable files (.raw): a chunk (@part) is added to them,
+        # a whole day replaces them; the readable files are then made again from them
+        # @merged: the website's copy, every chunk it was sent so far added up, with their ids. It replaces the drive's
+        # lists when the drive has nothing the website does not also have, and is added to them when the two share no
+        # chunk (the website started that day afresh after the main router had saved it).
+        local raw="$dir/.raw" ids s mode
+        mkdir -p "$raw" || return 1
+        touch "$raw/parts" "$raw/visits.tsv" "$raw/usage.tsv" "$raw/blocked.tsv"
+        if grep -qx '@part' "$f"; then
+            ids=$(pl_section "$f" part | head -n1)
+            mode=add; { [ -z "$ids" ] || grep -qxF "$ids" "$raw/parts"; } && mode=none
+        elif grep -qx '@merged' "$f"; then
+            ids=$(pl_section "$f" merged | grep -v '^$')
+            if [ -z "$(printf '%s\n' "$ids" | grep -xF -f "$raw/parts" 2>/dev/null)" ]; then mode=add
+            else mode=replace; fi
+            [ -s "$raw/parts" ] || mode=replace
+        else
+            ids=""; mode=replace
+        fi
+        case $mode in
+            add)
+                pl_section "$f" visits  | ar_mvis "$raw/visits.tsv" -  > "$raw/visits.tsv.new"  || return 1
+                pl_section "$f" usage   | ar_muse "$raw/usage.tsv" -   > "$raw/usage.tsv.new"   || return 1
+                pl_section "$f" blocked | ar_mvis "$raw/blocked.tsv" - > "$raw/blocked.tsv.new" || return 1
+                for s in visits usage blocked; do mv "$raw/$s.tsv.new" "$raw/$s.tsv" || return 1; done
+                [ -n "$ids" ] && printf '%s\n' "$ids" >> "$raw/parts" ;;
+            replace)
+                for s in visits usage blocked; do pl_section "$f" "$s" > "$raw/$s.tsv.new" && mv "$raw/$s.tsv.new" "$raw/$s.tsv" || return 1; done
+                printf '%s' "${ids:+$ids
+}" > "$raw/parts" ;;
+        esac
         { printf 'mac\tsite\tfirst\tlast\ttimes\taddress\tname\n'
-          pl_section "$f" visits | awk -F'\t' -v OFS='\t' '{ print $1, $2, strftime("%H:%M", $3), strftime("%H:%M", $4), $5, $6, $7 }' | sort -t"$TAB" -k1,1 -k5,5nr
+          awk -F'\t' -v OFS='\t' '{ print $1, $2, strftime("%H:%M", $3), strftime("%H:%M", $4), $5, $6, $7 }' "$raw/visits.tsv" 2>/dev/null | sort -t"$TAB" -k1,1 -k5,5nr
         } > "$dir/sites-visited.tsv.tmp" && mv "$dir/sites-visited.tsv.tmp" "$dir/sites-visited.tsv" || return 1
+        { printf 'mac\tsite\tfirst\tlast\ttimes\taddress\tname\n'
+          awk -F'\t' -v OFS='\t' '{ print $1, $2, strftime("%H:%M", $3), strftime("%H:%M", $4), $5, $6, $7 }' "$raw/blocked.tsv" 2>/dev/null | sort -t"$TAB" -k1,1 -k5,5nr
+        } > "$dir/blocked-attempts.tsv.tmp" && mv "$dir/blocked-attempts.tsv.tmp" "$dir/blocked-attempts.tsv" || return 1
         { printf 'mac\tapp\tMB\taddress\tname\n'
-          pl_section "$f" usage | awk -F'\t' -v OFS='\t' '{ printf "%s\t%s\t%.1f\t%s\t%s\n", $1, $2, $3 / 1000000, $4, $5 }' | sort -t"$TAB" -k1,1 -k3,3nr
+          awk -F'\t' -v OFS='\t' '{ printf "%s\t%s\t%.1f\t%s\t%s\n", $1, $2, $3 / 1000000, $4, $5 }' "$raw/usage.tsv" 2>/dev/null | sort -t"$TAB" -k1,1 -k3,3nr
         } > "$dir/app-usage.tsv.tmp" && mv "$dir/app-usage.tsv.tmp" "$dir/app-usage.tsv" || return 1
     fi
     { printf 'mac\tphone\tsigned in\tname\n'
@@ -139,18 +218,21 @@ ar_write() {     # <backup folder> <router name> <YYYYMMDD> <bundle file>
       pl_section "$f" freetime | awk -F'\t' -v OFS='\t' '{ print $1, $2, $3 }'
     } > "$dir/free-time.tsv.tmp" && mv "$dir/free-time.tsv.tmp" "$dir/free-time.tsv" || return 1
     pl_section "$f" rules > "$dir/rules.txt.tmp" && mv "$dir/rules.txt.tmp" "$dir/rules.txt" || return 1
-    grep -q 'sites-visited' "$base/READ ME.txt" 2>/dev/null || printf '%s\r\n' \
+    grep -q 'blocked-attempts' "$base/READ ME.txt" 2>/dev/null || printf '%s\r\n' \
         "Baytaar backup: one folder per router, one folder per day." \
         "events.log            what happened (lines, cables, alerts, sign-ins)" \
         "line-history.log      internet lines and access points going up and down" \
         "devices.tsv           every device seen that day: first and last time, address, name, Wi-Fi or cable" \
         "sites-visited.tsv     the sites each device opened that day: first and last time, how many times" \
+        "blocked-attempts.tsv  sites a device tried to open that were blocked (block lists, 18+ filter, ad blocker)" \
         "app-usage.tsv         how much each device used each app that day (MB)" \
         "sign-ins.tsv          everyone who has signed in (the whole list, as it was that day)" \
         "access-requests.tsv   requests to open a blocked site, and the decisions" \
         "free-time.tsv         free time used that day" \
         "rules.txt             the shared rules (blocked sites, free time, never-blocked devices)" \
-        "The .tsv files open in Excel. Routers keep only the last 3 days themselves." > "$base/READ ME.txt"
+        ".raw                  the same lists for the router to add to during the day; leave it as it is" \
+        "The .tsv files open in Excel. The site lists are added every 4 hours and then deleted from the router." \
+        "Routers keep only the last 3 days of the other files themselves." > "$base/READ ME.txt"
     return 0
 }
 
@@ -236,28 +318,57 @@ ar_guard() {
     return 0
 }
 
-ar_tick() {
+ar_pending() {   # <YYYYMMDD>: site-list data for that day still on the router
+    ls "$AR_VIS/$1."* "$AR_USE/$1."* "$AR_BLK/$1."* "$AR_PART/$1."* >/dev/null 2>&1
+}
+
+ar_tick() {      # [now]: hand the site list over now, not only every 4 hours ("Back up now")
     lock_acquire archive || return 0
     ar_guard
     mkdir -p "$PL_TMP"
-    local usb today tok name i d last ok where now
+    local usb today tok name i d last ok where now site=0 take
     usb=$(ar_usb); today=$(ar_today); now=$(date +%s); name=$(ar_name)
     tok=$(cat /etc/mwadmin/portal_token 2>/dev/null)
+    [ -n "$tok" ] && [ "$(uget_d mwadmin.sync.enabled 1)" = "1" ] && site=1
+    # no website upload (events.sh) to take the activity records: take them here, so a USB drive still gets them,
+    # and they never pile up in RAM
+    if [ $site -eq 0 ] && [ -s "$ACT_SPOOL" ]; then
+        mv "$ACT_SPOOL" "$PL_TMP/act.tick" && { [ -n "$usb" ] && ar_visits "$PL_TMP/act.tick"; rm -f "$PL_TMP/act.tick"; }
+    fi
+    if [ -z "$usb" ] && [ -z "$tok" ]; then
+        # nowhere to keep anything: the site lists are deleted every hour, and the panel says so
+        ar_forget
+        pl_set archive_error "No USB drive and no website: the list of sites each device visited is not kept (the router deletes it every hour)."
+        lock_release archive
+        return 0
+    fi
     last=$(pl_get archived_through)
-    # today (written again every hour) and every day after the last fully backed-up one, at most a week back
+    # today (written again every hour) and every day after the last fully backed-up one, at most a week back;
+    # an older day too while part of its site list is still on the router
     i=7
     while [ "$i" -ge 0 ]; do
         d=$(ar_days_back "$i"); i=$((i - 1))
-        [ -n "$last" ] && [ "$d" -le "$last" ] 2>/dev/null && continue
-        [ -z "$last" ] && [ "$d" -lt "$(ar_days_back $((AR_KEEP - 1)))" ] && continue
+        if [ -n "$last" ] && [ "$d" -le "$last" ] 2>/dev/null; then ar_pending "$d" || continue
+        elif [ -z "$last" ] && [ "$d" -lt "$(ar_days_back $((AR_KEEP - 1)))" ]; then ar_pending "$d" || continue; fi
+        # the site list leaves the router every 4 hours (a finished day at once, a big one early)
+        take=0
+        if [ "$d" -lt "$today" ] || [ "$1" = "now" ]; then take=1
+        elif [ $((now - $(pl_num "$(pl_get archive_chunk_at)"))) -ge $((AR_CHUNK - 300)) ]; then take=1
+        # early when it grew big: 1 MB for a drive, 300 KB for the website (it takes at most 4 MB in one piece)
+        elif [ "$(cat "$AR_VIS/$d.tsv" "$AR_USE/$d.tsv" "$AR_BLK/$d.tsv" 2>/dev/null | wc -c)" -gt "$([ -n "$usb" ] && echo 1000000 || echo 300000)" ]; then take=1; fi
+        if [ $take -eq 1 ]; then
+            ar_take "$d"
+            [ "$d" = "$today" ] && pl_set archive_chunk_at "$now"
+        fi
         ar_build "$d" > "$PL_TMP/ar.$d"
         ok=0; where=""
         if [ -n "$usb" ] && ar_write "$usb" "$name" "$d" "$PL_TMP/ar.$d"; then ok=1; where=usb
         elif [ -n "$tok" ] && ar_upload "$tok" "$d" "$PL_TMP/ar.$d"; then ok=1; where=website; fi
         rm -f "$PL_TMP/ar.$d"
         if [ $ok -eq 1 ]; then
+            ar_done "$d"
             pl_set archive_where "$where"; pl_set archive_at "$now"; pl_set archive_error ""
-            [ "$d" -lt "$today" ] && pl_set archived_through "$d"
+            [ "$d" -lt "$today" ] && { [ -z "$last" ] || [ "$d" -gt "$last" ]; } && pl_set archived_through "$d"
         else
             pl_set archive_error "day $d could not be backed up (no drive, and the website did not take it)"
             break
@@ -269,11 +380,17 @@ ar_tick() {
 }
 
 ar_status() {
-    local usb; usb=$(ar_usb)
-    printf '{%s,%s,%s,%s,%s,%s}\n' \
+    local usb tok site=0 kb; usb=$(ar_usb); tok=$(cat /etc/mwadmin/portal_token 2>/dev/null)
+    [ -n "$tok" ] && site=1
+    kb=$(cat "$AR_VIS"/* "$AR_USE"/* "$AR_BLK"/* 2>/dev/null | wc -c)
+    printf '{%s,%s,%s,%s,%s,%s,%s,%s,%s,%s}\n' \
         "$(jstr drive "${usb:+${usb%/$AR_DIR}}")" \
+        "$(jbool website "$site")" \
         "$(jstr where "$(pl_get archive_where)")" \
         "$(jnum at "$(pl_get archive_at)")" \
+        "$(jnum sites_at "$(pl_get archive_chunk_at)")" \
+        "$(jnum sites_every_h $((AR_CHUNK / 3600)))" \
+        "$(jnum sites_kb $((kb / 1024)))" \
         "$(jstr through "$(pl_get archived_through)")" \
         "$(jnum keep_days "$AR_KEEP")" \
         "$(jstr error "$(pl_get archive_error)")"
@@ -285,7 +402,7 @@ case "${0##*/}" in
             seen)   ar_seen ;;
             visits) ar_visits "$2" ;;
             guard)  ar_guard ;;
-            tick)   ar_tick ;;
+            tick)   ar_tick "$2" ;;
             status) ar_status ;;
             build)  ar_build "${2:-$(ar_today)}" ;;
         esac ;;

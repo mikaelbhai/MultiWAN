@@ -210,9 +210,17 @@ function showSites() {
         '<div class="card"><div class="card-head"><h3>History</h3><p>' + j.visits.length + (j.visits.length >= 600 ? '+ (newest 600 shown)' : '') + ' visits</p></div>' +
           '<div class="card-body tight"><div style="max-height:560px;overflow-y:auto;overflow-x:hidden">' + (j.visits.length ? j.visits.map(function (v) {
             return '<div class="vis"><span class="v-when">' + when(+v.ts) + '</span><span class="v-who">' + esc(v.name || v.ip) + '</span>' +
-              '<span class="v-site"><b>' + esc(v.app) + '</b><code>' + esc(v.domain) + '</code></span></div>';
+              '<span class="v-site"><b>' + esc(v.app) + '</b>' + (+v.blocked ? ' <span class="badge" style="background:rgba(220,60,60,.12);color:#c0392b">blocked</span>' : '') +
+              '<code>' + esc(v.domain) + '</code></span></div>';
           }).join('') : '<p class="muted" style="margin:0;padding:16px">Nothing in this period.</p>') + '</div></div></div>' +
-      '</div>';
+      '</div>' +
+      // Sites a device tried to open that the block lists, the ad blocker or the 18+ filter refused (routers from Dec 2026)
+      '<div class="card"><div class="card-head"><div><h3>Tried to open, blocked</h3><p>Sites a device asked for that this router refused: ' +
+        'your blocked sites, the ad blocker or the 18+ filter. They are not counted as sites used.</p></div></div>' +
+        '<div class="card-body tight"><div style="max-height:420px;overflow-y:auto;overflow-x:hidden">' + ((j.blocked || []).length ? j.blocked.map(function (b) {
+          return '<div class="vis"><span class="v-when">' + when(+b.last) + '</span><span class="v-who">' + esc(b.name || b.mac) + '</span>' +
+            '<span class="v-site"><b>' + esc(b.app) + '</b> <span class="muted">' + b.n + ' time' + (b.n == 1 ? '' : 's') + '</span><code>' + esc(b.domain) + '</code></span></div>';
+        }).join('') : '<p class="muted" style="margin:0;padding:16px">' + (j.blocked ? 'Nothing blocked in this period.' : 'Not reported by this router yet: it needs the router software from December 2026.') + '</p>') + '</div></div></div>';
     $('#f-mac').onchange = function () { filt.mac = this.value; showSites(); };
     $('#f-days').onchange = function () { filt.days = this.value; showSites(); };
     var t; $('#f-q').oninput = function () { var v = this.value; clearTimeout(t); t = setTimeout(function () { filt.q = v.trim(); showSites(); }, 400); };

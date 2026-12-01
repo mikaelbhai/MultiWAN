@@ -1109,8 +1109,25 @@ views.ports = function () {
 
 /* ======================= devices ======================= */
 
+// Where the list of sites each device visited goes (archive.sh): the USB drive and/or the website every 4 hours, then it
+// is deleted here. With neither, nothing keeps it: say so plainly wherever people look at devices.
+function siteKeepNote(ar) {
+  if (!ar) return '';
+  if (!ar.drive && !ar.website) {
+    return '<div class="hint" style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(220,120,0,.10);border:1px solid rgba(220,120,0,.35)">' +
+      '<b>Site history is not kept.</b> This router has no USB drive and is not connected to a website, so the list of sites each ' +
+      'device visited, and of blocked sites they tried to open, is deleted from the router every hour. To keep it, plug a USB drive ' +
+      'into the router or connect it to your website.</div>';
+  }
+  var to = ar.drive && ar.website ? 'the USB drive (and your website has the full list)' : ar.drive ? 'the USB drive' : 'your website';
+  return '<p class="hint" style="margin:0 0 12px"><b>Site history.</b> The list of sites each device visited, and of blocked sites they tried ' +
+    'to open, is handed to ' + to + ' every ' + (ar.sites_every_h || 4) + ' hours and then deleted from this router' +
+    (ar.sites_at ? ' (last ' + fmtAgo(ar.sites_at) + ')' : '') + '. It holds ' + (ar.sites_kb || 0) + ' KB of it right now.</p>';
+}
+
 views.devices = function () {
   page('Devices', 'Every device this router knows about — named reservations plus anything currently on the network — with live throughput.',
+    '<div id="dev-sitenote"></div>' +
     '<div class="card"><div class="card-body tight">' +
     '<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>MAC</th><th>IP</th><th>Status</th>' +
     '<th>&darr; Mbps</th><th>&uarr; Mbps</th></tr></thead>' +
@@ -1130,6 +1147,7 @@ views.devices = function () {
   loadDevLimits();
   loadExempt();
   loadPause();
+  api('/policy').then(function (r) { var el = $('#dev-sitenote'); if (el) el.innerHTML = siteKeepNote(r.archive); }).catch(function () {});
 };
 
 /* ======================= Drives & storage (drive.sh) ======================= */
@@ -2157,7 +2175,7 @@ views.remote = function () {
       el.innerHTML = '<p class="hint" style="margin-top:0">' + line + '</p>' +
         (p.last_error ? '<p class="hint" style="color:var(--bad,#c33)">Last problem: ' + esc(p.last_error) + '</p>' : '') +
         (role === 'main' || role === 'branch' ? '<button class="btn" id="pol-sync">Sync now</button> <span class="hint" id="pol-msg"></span>' : '') +
-        (ar ? '<p class="hint" style="margin-top:14px"><b>Daily backup.</b> Devices, sign-ins, requests, free time and logs are backed up every hour, one folder per day, ' +
+        (ar ? siteKeepNote(ar) + '<p class="hint" style="margin-top:14px"><b>Daily backup.</b> Devices, sign-ins, requests, free time and logs are backed up every hour, one folder per day, ' +
           (ar.drive ? 'to the USB drive (folder <code>Baytaar backup</code>). ' : (role === 'branch' ? 'to the main router\'s USB drive, through your website. ' : 'to your website until a USB drive is plugged in. ')) +
           'This router keeps only the last ' + (ar.keep_days || 3) + ' days itself; the sign-in list is never trimmed. Last backup ' + ago(ar.at) + (ar.where ? ' (' + (ar.where === 'usb' ? 'USB drive' : 'website') + ')' : '') + '.</p>' +
           (ar.error ? '<p class="hint" style="color:var(--bad,#c33)">Backup problem: ' + esc(ar.error) + '</p>' : '') +

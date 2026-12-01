@@ -47,7 +47,7 @@ foreach (array_slice((array) ($b['events'] ?? []), 0, 2000) as $e) {
     $ie->execute([$rid, (int) $e[0] + $skew, $clip($e[1], 16), $clip($e[2], 8), $clip($e[3], 400)]);
     $ne++;
 }
-$iv = $pdo->prepare('INSERT INTO visits (router_id, ts, mac, ip, name, domain, app) VALUES (?, ?, ?, ?, ?, ?, ?)');
+$iv = $pdo->prepare('INSERT INTO visits (router_id, ts, mac, ip, name, domain, app, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
 $iu = $pdo->prepare('INSERT INTO app_use (router_id, ts, mac, ip, name, app, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)');
 $na = 0;
 foreach (array_slice((array) ($b['activity'] ?? []), 0, 60000) as $a) {
@@ -56,8 +56,9 @@ foreach (array_slice((array) ($b['activity'] ?? []), 0, 60000) as $a) {
     $mac = strtolower($clip($a[2], 17)); $ip = $clip($a[3], 45); $name = $clip($a[4], 64); $val = strtolower($clip($a[5], 253));
     if ($a[0] === 'v' && $val !== '') {
         $app = app_of($val);
-        $iv->execute([$rid, $ts, $mac, $ip, $name, $val, $app]);
-        site_total_add($pdo, $rid, $mac, $val, $app, $name, $ts);
+        $blocked = (int) ($a[7] ?? 0) === 1 ? 1 : 0;      // 8th field, routers from Dec 2026: the lookup was refused
+        $iv->execute([$rid, $ts, $mac, $ip, $name, $val, $app, $blocked]);
+        if (!$blocked) site_total_add($pdo, $rid, $mac, $val, $app, $name, $ts);
         $na++;
     }
     elseif ($a[0] === 'u')            { $iu->execute([$rid, $ts, $mac, $ip, $name, $clip($a[5], 64), (int) $a[6]]); $na++; }

@@ -58,7 +58,13 @@ function api(path, opts) {
   }
 
   return fetch(API + path, cfg).then(function (r) {
-    if (r.status === 401) { showLogin(); throw new Error('Session expired'); }
+    if (r.status === 401) {
+      // a refused sign-in is a wrong password, not an expired session (both answer 401)
+      if (path.indexOf('/login') === 0) return r.json().catch(function () { return {}; }).then(function (j) {
+        throw new Error((j && j.error && !/session/i.test(j.error)) ? j.error : 'Wrong password. Check it and try again.');
+      });
+      showLogin(); throw new Error('Session expired');
+    }
     return r.json().catch(function () { throw new Error('Malformed response from router'); });
   }).then(function (j) {
     if (j && j.ok === false) throw new Error(j.error || 'Request failed');
@@ -218,8 +224,9 @@ $('#login-form').addEventListener('submit', function (e) {
   err.hidden = true;
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Signing in';
 
-  api('/login', { method: 'POST', body: { username: 'root', password: $('#login-pass').value } })
-    .then(function (r) { session = r.session; saveRemoteSession(session); showApp(); })
+  var typed = $('#login-pass').value;
+  api('/login', { method: 'POST', body: { username: 'root', password: typed } })
+    .then(function (r) { session = r.session; saveRemoteSession(session); showApp(); if (!REMOTE) askOwnPassword(typed); })
     .catch(function (e) { err.textContent = e.message; err.hidden = false; })
     .then(function () { loginInFlight = false; btn.disabled = false; btn.textContent = 'Sign in'; });
 });
@@ -1103,8 +1110,25 @@ views.ports = function () {
 
 /* ======================= devices ======================= */
 
+// Where the list of sites each device visited goes (archive.sh): the USB drive and/or the website every 4 hours, then it
+// is deleted here. With neither, nothing keeps it: say so plainly wherever people look at devices.
+function siteKeepNote(ar) {
+  if (!ar) return '';
+  if (!ar.drive && !ar.website) {
+    return '<div class="hint" style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(220,120,0,.10);border:1px solid rgba(220,120,0,.35)">' +
+      '<b>Site history is not kept.</b> This router has no USB drive and is not connected to a website, so the list of sites each ' +
+      'device visited, and of blocked sites they tried to open, is deleted from the router every hour. To keep it, plug a USB drive ' +
+      'into the router or connect it to your website.</div>';
+  }
+  var to = ar.drive && ar.website ? 'the USB drive (and your website has the full list)' : ar.drive ? 'the USB drive' : 'your website';
+  return '<p class="hint" style="margin:0 0 12px"><b>Site history.</b> The list of sites each device visited, and of blocked sites they tried ' +
+    'to open, is handed to ' + to + ' every ' + (ar.sites_every_h || 4) + ' hours and then deleted from this router' +
+    (ar.sites_at ? ' (last ' + fmtAgo(ar.sites_at) + ')' : '') + '. It holds ' + (ar.sites_kb || 0) + ' KB of it right now.</p>';
+}
+
 views.devices = function () {
   page('Devices', 'Every device this router knows about — named reservations plus anything currently on the network — with live throughput.',
+    '<div id="dev-sitenote"></div>' +
     '<div class="card"><div class="card-body tight">' +
     '<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>MAC</th><th>IP</th><th>Status</th>' +
     '<th>&darr; Mbps</th><th>&uarr; Mbps</th></tr></thead>' +
@@ -1124,6 +1148,7 @@ views.devices = function () {
   loadDevLimits();
   loadExempt();
   loadPause();
+  api('/policy').then(function (r) { var el = $('#dev-sitenote'); if (el) el.innerHTML = siteKeepNote(r.archive); }).catch(function () {});
 };
 
 /* ======================= Drives & storage (drive.sh) ======================= */
@@ -1373,8 +1398,11 @@ function kv(k, v) {
 
 function renderAssignForm(ports) {
   var names = ports.map(function (p) { return p.port; });
-  function sel(id, label, cur) {
+  // WAN2 / WAN3 may be "Not used": without that choice an empty line fell back to the first port, and the router
+  // refused the save ("assigned to more than one role")
+  function sel(id, label, cur, none) {
     return '<label class="field"><span>' + esc(label) + '</span><select id="' + id + '">' +
+      (none ? '<option value=""' + (cur ? '' : ' selected') + '>Not used</option>' : '') +
       names.map(function (n) {
         return '<option value="' + esc(n) + '"' + (n === cur ? ' selected' : '') + '>' + esc(n) + '</option>';
       }).join('') + '</select></label>';
@@ -1384,7 +1412,7 @@ function renderAssignForm(ports) {
 
   $('#assign-form').innerHTML =
     '<div class="form-row">' + sel('as-w1', 'WAN1 (priority)', cur('wan1')) +
-      sel('as-w2', 'WAN2', cur('wan2')) + sel('as-w3', 'WAN3', cur('wan3')) + '</div>' +
+      sel('as-w2', 'WAN2', cur('wan2'), true) + sel('as-w3', 'WAN3', cur('wan3'), true) + '</div>' +
     '<label class="field"><span>LAN ports</span><select id="as-lan" multiple size="5" style="height:auto">' +
       names.map(function (n) {
         return '<option value="' + esc(n) + '"' + (lanPorts.indexOf(n) >= 0 ? ' selected' : '') + '>' + esc(n) + '</option>';
@@ -1395,6 +1423,13 @@ function renderAssignForm(ports) {
   $('#as-save').onclick = function () {
     var lan = $$('#as-lan option').filter(function (o) { return o.selected; }).map(function (o) { return o.value; });
     if (!lan.length) { toast('Select at least one LAN port, or you will lose access to this page.', 'error'); return; }
+    var w1 = $('#as-w1').value, w2 = $('#as-w2').value, w3 = $('#as-w3').value;
+    if (w3 && !w2) { toast('A third line needs a second line first: set WAN2, or set WAN3 to Not used.', 'error'); return; }
+    var taken = [w1, w2, w3].filter(function (x) { return x; });
+    var twice = taken.filter(function (x, i) { return taken.indexOf(x) !== i; });
+    if (twice.length) { toast('Port ' + twice[0] + ' is chosen for two lines. Give each line its own port.', 'error'); return; }
+    var both = lan.filter(function (x) { return taken.indexOf(x) >= 0; });
+    if (both.length) { toast('Port ' + both[0] + ' is both an internet line and a LAN port. Take it out of the LAN list.', 'error'); return; }
     confirmModal('Reassign ports?',
       'The network will reload. If the port you are connected through changes role, ' +
       'your connection will drop and you will need to move the cable.',
@@ -2053,6 +2088,11 @@ views.remote = function () {
         '<label class="field"><span>API key</span><input type="password" id="cn-key" autocomplete="off" spellcheck="false" placeholder="bu…"></label></div>' +
         '<button class="btn btn-primary" id="cn-go">' + (cn.connected ? 'Connect to this website instead' : 'Connect') + '</button>' +
         '<p class="hint" id="cn-msg" style="margin-top:10px"></p>' +
+        '<div style="border-top:1px solid var(--border, #e2e8f0);margin-top:14px;padding-top:14px">' +
+          '<p class="hint" style="margin-top:0"><b>Or with your phone, no key needed:</b> show a QR code, scan it with the phone where you are ' +
+          'signed in to the website, and press <b>Connect</b> there. The router then joins your account by itself.</p>' +
+          '<button class="btn" id="cn-qr-go">Show QR code</button><div id="cn-qr-box"></div>' +
+        '</div>' +
       '</div></div>' +
       '<div class="page-head" style="margin-top:22px"><h3>Settings shared with your other router</h3></div>' +
       '<div class="card"><div class="card-body" id="pol-card"><span class="badge">checking…</span></div></div>' +
@@ -2136,7 +2176,7 @@ views.remote = function () {
       el.innerHTML = '<p class="hint" style="margin-top:0">' + line + '</p>' +
         (p.last_error ? '<p class="hint" style="color:var(--bad,#c33)">Last problem: ' + esc(p.last_error) + '</p>' : '') +
         (role === 'main' || role === 'branch' ? '<button class="btn" id="pol-sync">Sync now</button> <span class="hint" id="pol-msg"></span>' : '') +
-        (ar ? '<p class="hint" style="margin-top:14px"><b>Daily backup.</b> Devices, sign-ins, requests, free time and logs are backed up every hour, one folder per day, ' +
+        (ar ? siteKeepNote(ar) + '<p class="hint" style="margin-top:14px"><b>Daily backup.</b> Devices, sign-ins, requests, free time and logs are backed up every hour, one folder per day, ' +
           (ar.drive ? 'to the USB drive (folder <code>Baytaar backup</code>). ' : (role === 'branch' ? 'to the main router\'s USB drive, through your website. ' : 'to your website until a USB drive is plugged in. ')) +
           'This router keeps only the last ' + (ar.keep_days || 3) + ' days itself; the sign-in list is never trimmed. Last backup ' + ago(ar.at) + (ar.where ? ' (' + (ar.where === 'usb' ? 'USB drive' : 'website') + ')' : '') + '.</p>' +
           (ar.error ? '<p class="hint" style="color:var(--bad,#c33)">Backup problem: ' + esc(ar.error) + '</p>' : '') +
@@ -2153,6 +2193,32 @@ views.remote = function () {
       };
     }
     api('/policy').then(function (rr) { paintPolicy(rr.policy || {}, rr.archive); }).catch(function () { var el = $('#pol-card'); if (el) el.innerHTML = '<p class="hint" style="margin:0">Not available on this router yet.</p>'; });
+    // Join by QR code: the router asks the website for a code (connect.sh cn_qr_start), shows it as a QR code, and
+    // joins by itself once the owner presses Connect on the phone; this page only shows the state.
+    $('#cn-qr-go').onclick = function () {
+      var box = $('#cn-qr-box'), btn = this;
+      btn.disabled = true; box.innerHTML = '<p class="hint">Asking the website for a code…</p>';
+      api('/connect/qr', { method: 'POST', body: { site: $('#cn-site').value.trim() } }).then(function (rr) {
+        box.innerHTML = '<div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-top:12px">' +
+          '<div style="background:#fff;padding:6px;border-radius:10px;line-height:0">' + (window.qrSvg ? qrSvg(rr.url, 210) : '') + '</div>' +
+          '<div style="flex:1;min-width:220px"><p style="margin:0 0 6px">Scan it with your phone, sign in to <b>' + esc(rr.site) + '</b> if asked, ' +
+          'check that the code matches, and press <b>Connect</b>.</p>' +
+          '<p style="font:700 22px ui-monospace,Consolas,monospace;letter-spacing:.12em;margin:8px 0">' + esc(rr.code) + '</p>' +
+          '<p class="hint" id="cn-qr-state">Waiting for Connect on the phone… The code works for 10 minutes.</p>' +
+          '<p class="hint">No camera? Open <span class="mono" style="word-break:break-all">' + esc(rr.url) + '</span></p></div></div>';
+        (function poll() {
+          if (!document.getElementById('cn-qr-state')) return;            // the page was left
+          api('/connect/qr').then(function (st) {
+            var el = $('#cn-qr-state'); if (!el) return;
+            if (st.state === 'joined') { toast(st.message || 'Connected to your account.', 'ok'); views.remote(); return; }
+            if (st.state === 'failed') { el.textContent = 'Could not join: ' + (st.message || 'unknown error'); btn.disabled = false; return; }
+            if (st.state === 'expired') { el.textContent = 'The code expired. Press Show QR code again.'; btn.disabled = false; return; }
+            setTimeout(poll, 3000);
+          }).catch(function () { setTimeout(poll, 5000); });
+        })();
+      }).catch(function (e) { box.innerHTML = ''; btn.disabled = false; toast(e.message, 'error'); });
+    };
+
     $('#cn-go').onclick = function () {
       var site = $('#cn-site').value.trim(), key = $('#cn-key').value.trim(), msg = $('#cn-msg'), btn = $('#cn-go');
       if (!site || !key) { msg.textContent = 'Enter the website address and the key.'; return; }
@@ -3243,6 +3309,7 @@ api('/status').then(function (s) {
   saveRemoteSession(session);
   window.__status = s;
   showApp();
+  if (!REMOTE) askOwnPassword('');
 }).catch(function (e) { saveRemoteSession(null); showLogin(); });
 
 /* ======================= auto-reload on new deploy ======================= */
@@ -3384,3 +3451,48 @@ api('/status').then(function (s) {
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
+
+/* ======================= your own router password, after the installer ======================= */
+/* The Windows installer gives the router a random password (shown once, at the end). The first sign-in here asks the
+   owner for one they will remember: the router marks it (/etc/mwadmin/password_pending, reported by /password/pending)
+   and /system/password clears the mark. Only on the router's own panel: through the website or the app nobody typed
+   the router password, so it could not be confirmed there. `current` = the password just typed (else it is asked). */
+function askOwnPassword(current) {
+  api('/password/pending').then(function (j) {
+    if (!j || !j.pending || document.getElementById('ownpw')) return;
+    var inp = 'display:block;width:100%;box-sizing:border-box;padding:11px 12px;margin:4px 0 12px;border:1px solid #cbd5e1;border-radius:10px;font:15px system-ui,sans-serif';
+    var lab = 'display:block;font-weight:600;font-size:14px';
+    var w = document.createElement('div');
+    w.id = 'ownpw';
+    w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
+    w.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,.62);display:flex;align-items:center;justify-content:center;padding:16px';
+    w.innerHTML = '<form style="background:#fff;color:#0f172a;max-width:430px;width:100%;border-radius:16px;padding:22px 22px 18px;font:15px system-ui,sans-serif;box-shadow:0 24px 60px rgba(0,0,0,.35)">' +
+      '<h2 style="margin:0 0 6px;font-size:20px">Choose your router password</h2>' +
+      '<p style="margin:0 0 16px;color:#475569;line-height:1.45">The installer gave this router a random password. Choose one you will remember: you sign in to this panel with it from now on.</p>' +
+      (current ? '' : '<label style="' + lab + '">Current password</label><input type="password" data-o autocomplete="current-password" style="' + inp + '">') +
+      '<label style="' + lab + '">New password</label><input type="password" data-n autocomplete="new-password" style="' + inp + '">' +
+      '<label style="' + lab + '">New password again</label><input type="password" data-n2 autocomplete="new-password" style="' + inp + '">' +
+      '<div data-e style="color:#b91c1c;min-height:20px;font-size:14px;margin:-4px 0 8px"></div>' +
+      '<button type="submit" data-b style="width:100%;padding:12px;border:0;border-radius:10px;background:#2563eb;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer">Save password</button></form>';
+    document.body.appendChild(w);
+    var f = w.querySelector('form'), err = f.querySelector('[data-e]'), btn = f.querySelector('[data-b]');
+    setTimeout(function () { f.querySelector(current ? '[data-n]' : '[data-o]').focus(); }, 30);
+    f.onsubmit = function (e) {
+      e.preventDefault();
+      var o = current || f.querySelector('[data-o]').value, n = f.querySelector('[data-n]').value, n2 = f.querySelector('[data-n2]').value;
+      err.textContent = '';
+      if (!o) { err.textContent = 'Enter the current password (the one the installer showed).'; return; }
+      if (n.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
+      if (n !== n2) { err.textContent = 'The two new passwords are not the same.'; return; }
+      if (n === o) { err.textContent = 'Choose a new password, not the one the installer made.'; return; }
+      btn.disabled = true; btn.textContent = 'Saving...';
+      api('/system/password', { method: 'POST', body: { old_password: o, new_password: n } }).then(function () {
+        w.remove();
+        if (typeof toast === 'function') toast('Password saved. Sign in with it from now on.');
+      }).catch(function (x) {
+        err.textContent = (x && x.message) || 'Could not save the password.';
+        btn.disabled = false; btn.textContent = 'Save password';
+      });
+    };
+  }).catch(function () {});
+}

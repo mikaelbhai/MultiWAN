@@ -187,14 +187,39 @@ apps_sample() {
         ' "$DNS_LOG" > "$A_MAP.tmp" && mv "$A_MAP.tmp" "$A_MAP"
         # Site history (only when tracking is on): one record per device and
         # site per minute. The router's own lookups and local names are left out.
+        # A lookup that was answered with a block (this router's own block lists,
+        # the ad blocker: "config ... is 0.0.0.0 / :: / NXDOMAIN / the block page";
+        # the 18+ filter's resolvers: their block-page addresses) is marked
+        # blocked (5th field 1): the website shows it as "tried to open", not as
+        # a site used. The canary names that only tell browsers to use normal DNS
+        # are not sites at all.
         if [ "$(uget_d mwadmin.sync.track_sites 1)" = "1" ]; then
-            awk '{
-                q = ""; for (i = 1; i <= NF; i++) if ($i ~ /^query\[(A|AAAA|HTTPS)\]$/) { q = $(i + 1); break }
-                if (q == "" || $(NF - 1) != "from") next
-                c = $NF; if (c ~ /^127\./ || c == "::1") next
-                q = tolower(q); if (q !~ /\./ || q ~ /\.(lan|arpa|local|home|router)$/) next
-                k = c "\t" q; if (!(k in s)) { s[k] = 1; printf "v\t%s\t%s\t0\n", c, q }
-            }' "$DNS_LOG" > "$A_VIS"
+            awk -v lan="$lan" '
+                function filt(v) { return v == "0.0.0.0" || v == "::" || v == "100::" || v == "185.228.168.254" ||
+                                          v ~ /^(::ffff:)?146\.112\.61\.1(0[4-9]|10)$/ }
+                {
+                    for (i = 5; i <= NF; i++) {
+                        if ($i ~ /^query\[(A|AAAA|HTTPS)\]$/) {
+                            if ($(NF - 1) != "from") break
+                            c = $NF; q = tolower($(i + 1))
+                            if (c ~ /^127\./ || c == "::1" || q !~ /\./ || q ~ /\.(lan|arpa|local|home|router)$/) break
+                            if (q == "use-application-dns.net" || q ~ /^mask(-h2)?\.icloud\.com$/) break
+                            k = c "\t" q; ser[$4 $(i - 2)] = k
+                            if (!(k in s)) { s[k] = 1; ord[++n] = k }
+                            break
+                        }
+                        if ($i == "config" || $i == "reply" || $i == "cached") {
+                            sk = $4 $(i - 2); v = $NF
+                            if (sk in ser) {
+                                if ($i == "config" ? (v == "0.0.0.0" || v == "::" || v == "NXDOMAIN" || index(v, lan) == 1) : filt(v))
+                                    blk[ser[sk]] = 1
+                            }
+                            break
+                        }
+                    }
+                }
+                END { for (j = 1; j <= n; j++) printf "v\t%s\t0\t%d\n", ord[j], ((ord[j] in blk) ? 1 : 0) }
+            ' "$DNS_LOG" > "$A_VIS"
         fi
         : > "$DNS_LOG"
     fi
@@ -302,7 +327,8 @@ apps_sample() {
                 while ((getline l < gf) > 0) { n = split(l, a, "\t"); if (n >= 4 && a[4] != "") who[tolower(a[1])] = a[4] }
             }
             { m = tolower(mac[$2]); n = (m in who) ? who[m] : nm[$2]
-              printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, ts, m, $2, n, $3, $4 }' >> "$ACT_SPOOL"
+              # kind ts mac ip name site-or-app bytes blocked(1/0, visits only)
+              printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n", $1, ts, m, $2, n, $3, $4, $5 + 0 }' >> "$ACT_SPOOL"
         rm -f "$A_VIS"
         [ "$(wc -c < "$ACT_SPOOL" 2>/dev/null || echo 0)" -gt "$MW_LIM_SPOOL" ] && { tail -c $((MW_LIM_SPOOL * 2 / 3)) "$ACT_SPOOL" > "$ACT_SPOOL.t"; mv "$ACT_SPOOL.t" "$ACT_SPOOL"; }
     fi

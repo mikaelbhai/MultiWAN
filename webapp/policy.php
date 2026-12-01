@@ -28,6 +28,7 @@ $loc = (int) ($r['location_id'] ?? 0);
 $role = ($loc > 0 && in_array($r['role'], ['main', 'branch'], true)) ? $r['role'] : 'none';
 
 const POLICY_MAX = 400000;
+const ARCHIVE_MAX = 4000000;       // one day of a router's backup, or (routers from Dec 2026) a 4-hour piece of it
 
 // every following router's report joined, in a fixed order, and its checksum
 function reports_joined(PDO $pdo, int $loc): string {
@@ -37,6 +38,58 @@ function reports_joined(PDO $pdo, int $loc): string {
     $out = '';
     foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $b) $out .= rtrim((string) $b, "\n") . "\n";
     return $out;
+}
+
+// ---- backups that arrive in pieces ------------------------------------------------------------------------------------
+// A router sends its day's site lists (@visits, @usage, @blocked) in 4-hour pieces, each named under @part, and deletes
+// them once sent. Here every piece is added to the day's stored copy, which lists the pieces it holds under @merged (a
+// piece sent twice is counted once). The other sections are small and always the whole day: the newest copy wins.
+// The stored copy has no @part, so the main router writes it to its drive as the whole day (archive.sh ar_write).
+function archive_sections(string $body): array {
+    $out = []; $cur = null;
+    foreach (explode("\n", $body) as $i => $line) {
+        if ($i === 0) continue;                                   // "# baytaar-archive 1 <day>"
+        if ($line !== '' && $line[0] === '@') { $cur = substr($line, 1); $out[$cur] = $out[$cur] ?? []; continue; }
+        if ($cur !== null && $line !== '') $out[$cur][] = $line;
+    }
+    return $out;
+}
+function archive_add(array $a, array $b, bool $visits): array {   // visits: mac site first last times ip name; usage: mac app bytes ip name
+    $m = [];
+    foreach ([$a, $b] as $rows) foreach ($rows as $l) {
+        $f = explode("\t", $l);
+        if (count($f) < ($visits ? 5 : 3)) continue;
+        $k = $f[0] . "\t" . $f[1];
+        if (!isset($m[$k])) { $m[$k] = $f; continue; }
+        $o = $m[$k];
+        if ($visits) { $o[2] = (string) min((int) $o[2], (int) $f[2]); $o[3] = (string) max((int) $o[3], (int) $f[3]); $o[4] = (string) ((int) $o[4] + (int) $f[4]); $ip = 5; }
+        else         { $o[2] = (string) ((int) $o[2] + (int) $f[2]); $ip = 3; }
+        for ($j = $ip; $j < count($f); $j++) if ($f[$j] !== '') $o[$j] = $f[$j];
+        $m[$k] = $o;
+    }
+    return array_map(function ($f) { return implode("\t", $f); }, array_values($m));
+}
+function archive_lines(string $name, array $rows): string {
+    return '@' . $name . "\n" . implode('', array_map(function ($l) { return $l . "\n"; }, $rows));
+}
+function archive_merge(string $old, string $new): string {
+    $head = strtok($new, "\n");
+    $n = archive_sections($new);
+    $o = $old !== '' ? archive_sections($old) : [];
+    $ids = $o['merged'] ?? [];
+    $id = trim(($n['part'] ?? [''])[0] ?? '');
+    $vis = $o['visits'] ?? []; $use = $o['usage'] ?? []; $blk = $o['blocked'] ?? [];
+    if ($id !== '' && !in_array($id, $ids, true)) {
+        $vis = archive_add($vis, $n['visits'] ?? [], true);
+        $use = archive_add($use, $n['usage'] ?? [], false);
+        $blk = archive_add($blk, $n['blocked'] ?? [], true);
+        $ids[] = $id;
+    }
+    $s = $head . "\n";
+    foreach (['events', 'lines', 'devices'] as $k) $s .= archive_lines($k, $n[$k] ?? []);
+    $s .= archive_lines('merged', $ids) . archive_lines('visits', $vis) . archive_lines('usage', $use) . archive_lines('blocked', $blk);
+    foreach (['signins', 'requests', 'freetime', 'rules'] as $k) $s .= archive_lines($k, $n[$k] ?? []);
+    return $s . "@end\n";
 }
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -55,8 +108,9 @@ if ($method === 'POST') {
         json_out(200, ['ok' => true, 'deleted' => true]);
     }
     if (!preg_match('/^[a-f0-9]{32}$/', $ver)) fail(400, 'Bad version.');
-    $body = file_get_contents('php://input', false, null, 0, POLICY_MAX + 1);
-    if ($body === false || strlen($body) > POLICY_MAX) fail(413, 'Too large.');
+    $max = $kind === 'archive' ? ARCHIVE_MAX : POLICY_MAX;
+    $body = file_get_contents('php://input', false, null, 0, $max + 1);
+    if ($body === false || strlen($body) > $max) fail(413, 'Too large.');
     if (md5($body) !== $ver) fail(400, 'The checksum does not match.');
     $want = $kind === 'policy' ? "# baytaar-policy 2\n" : ($kind === 'archive' ? '# baytaar-archive 1 ' : "# baytaar-report 1\n");
     if ($kind === 'archive_ack') $want = '';
@@ -75,6 +129,13 @@ if ($method === 'POST') {
         // a day of this router's devices, lists and logs, kept until the main router has it on its USB drive
         $day = (string) ($_GET['day'] ?? '');
         if (!preg_match('/^20\d{6}$/', $day) || strpos($body, '# baytaar-archive 1 ' . $day . "\n") !== 0) fail(400, 'Bad day.');
+        // A piece (@part, routers from Dec 2026) is added to what is stored for that day; see archive_merge().
+        if (preg_match('/^@part$/m', $body)) {
+            $q = $pdo->prepare('SELECT body FROM archives WHERE router_id = ? AND day = ?'); $q->execute([$rid, $day]);
+            $old = one($q);
+            $body = archive_merge($old ? (string) $old['body'] : '', $body);
+            $ver = md5($body);
+        }
         db_retry(function () use ($pdo, $rid, $day, $ver, $body) {
             $pdo->prepare('INSERT INTO archives (router_id, day, version, body, updated) VALUES (?, ?, ?, ?, ?)
                            ON CONFLICT(router_id, day) DO UPDATE SET version = excluded.version, body = excluded.body, updated = excluded.updated')
