@@ -93,6 +93,12 @@ sh /usr/lib/mwadmin/adult.sh apply >/dev/null 2>&1
 # reload the blocker so its table has the "free" set
 sh -c '. /usr/lib/mwadmin/block.sh; pause_ensure; pause_portal; block_apply; pause_tick' >/dev/null 2>&1
 
+# DNS: ask every upstream server at once (a server one line cannot reach must not stall lookups in a failover);
+# routers installed before this get it on their next upgrade
+if [ "$(uci -q get dhcp.@dnsmasq[0].allservers)" != "1" ]; then
+    uci set dhcp.@dnsmasq[0].allservers='1'; uci commit dhcp; /etc/init.d/dnsmasq reload >/dev/null 2>&1
+fi
+
 # the website certificate bundle is rebuilt from le-intermediates.pem on next use
 rm -f /tmp/mwadmin-cabundle.pem
 

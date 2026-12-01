@@ -31,6 +31,9 @@ uci set dhcp.@dnsmasq[0].local='/lan/'
 uci set dhcp.@dnsmasq[0].expandhosts='1'
 uci set dhcp.@dnsmasq[0].authoritative='1'
 uci set dhcp.@dnsmasq[0].rebind_protection='1'
+# ask every upstream DNS server at once and use the first answer: with several lines, a DNS server that one line
+# cannot reach (seen on a second line that blocks most traffic) must not stall every lookup during a failover
+uci set dhcp.@dnsmasq[0].allservers='1'
 uci set dhcp.@dnsmasq[0].localise_queries='1'
 
 # Strip AAAA records from every answer. Neither WAN has a working IPv6 path

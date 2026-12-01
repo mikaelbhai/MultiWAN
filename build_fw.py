@@ -33,6 +33,8 @@ FILES = [
     ('hotplug/95-mwadmin-portdetect', '/etc/hotplug.d/iface/95-mwadmin-portdetect', 0o644),
     # a WAN came up / changed address: the panel answers on a PRIVATE WAN address, for that network only
     ('hotplug/96-mwwanpanel', '/etc/hotplug.d/iface/96-mwwanpanel', 0o644),
+    # a line came up: mwan3's routing table for it must have a default route (routefix.sh)
+    ('hotplug/17-mwan3-routefix', '/etc/hotplug.d/iface/17-mwan3-routefix', 0o644),
     # the clock got the internet time: work out how long the router was off (no battery clock on these routers)
     ('hotplug/30-mwclock', '/etc/hotplug.d/ntp/30-mwclock', 0o644),
     # line up/down: outage alerts and the line history

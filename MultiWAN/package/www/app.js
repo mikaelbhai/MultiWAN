@@ -1379,8 +1379,11 @@ function kv(k, v) {
 
 function renderAssignForm(ports) {
   var names = ports.map(function (p) { return p.port; });
-  function sel(id, label, cur) {
+  // WAN2 / WAN3 may be "Not used": without that choice an empty line fell back to the first port, and the router
+  // refused the save ("assigned to more than one role")
+  function sel(id, label, cur, none) {
     return '<label class="field"><span>' + esc(label) + '</span><select id="' + id + '">' +
+      (none ? '<option value=""' + (cur ? '' : ' selected') + '>Not used</option>' : '') +
       names.map(function (n) {
         return '<option value="' + esc(n) + '"' + (n === cur ? ' selected' : '') + '>' + esc(n) + '</option>';
       }).join('') + '</select></label>';
@@ -1390,7 +1393,7 @@ function renderAssignForm(ports) {
 
   $('#assign-form').innerHTML =
     '<div class="form-row">' + sel('as-w1', 'WAN1 (priority)', cur('wan1')) +
-      sel('as-w2', 'WAN2', cur('wan2')) + sel('as-w3', 'WAN3', cur('wan3')) + '</div>' +
+      sel('as-w2', 'WAN2', cur('wan2'), true) + sel('as-w3', 'WAN3', cur('wan3'), true) + '</div>' +
     '<label class="field"><span>LAN ports</span><select id="as-lan" multiple size="5" style="height:auto">' +
       names.map(function (n) {
         return '<option value="' + esc(n) + '"' + (lanPorts.indexOf(n) >= 0 ? ' selected' : '') + '>' + esc(n) + '</option>';
@@ -1401,6 +1404,13 @@ function renderAssignForm(ports) {
   $('#as-save').onclick = function () {
     var lan = $$('#as-lan option').filter(function (o) { return o.selected; }).map(function (o) { return o.value; });
     if (!lan.length) { toast('Select at least one LAN port, or you will lose access to this page.', 'error'); return; }
+    var w1 = $('#as-w1').value, w2 = $('#as-w2').value, w3 = $('#as-w3').value;
+    if (w3 && !w2) { toast('A third line needs a second line first: set WAN2, or set WAN3 to Not used.', 'error'); return; }
+    var taken = [w1, w2, w3].filter(function (x) { return x; });
+    var twice = taken.filter(function (x, i) { return taken.indexOf(x) !== i; });
+    if (twice.length) { toast('Port ' + twice[0] + ' is chosen for two lines. Give each line its own port.', 'error'); return; }
+    var both = lan.filter(function (x) { return taken.indexOf(x) >= 0; });
+    if (both.length) { toast('Port ' + both[0] + ' is both an internet line and a LAN port. Take it out of the LAN list.', 'error'); return; }
     confirmModal('Reassign ports?',
       'The network will reload. If the port you are connected through changes role, ' +
       'your connection will drop and you will need to move the cable.',
