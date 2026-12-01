@@ -285,6 +285,36 @@ ev_line_change() {
     esac
 }
 
+# The Wi-Fi chip stopped answering (MediaTek mt76 driver: "Message ... timeout" every 20 s; afterwards hostapd cannot
+# even start the radios: "Could not set interface ... UP"). Seen on Router 2 (EA8100, MT7615) on Dec 1 2026: its Wi-Fi
+# was dead until a restart, while it kept broadcasting its name. Recovery, from $1 = timeout | noup:
+#   5 timeouts within 3 min  -> restart the Wi-Fi (at most every 15 min)
+#   still failing within 15 min of that restart (more timeouts, or the radios will not come up) -> restart the router,
+#   at most once every 6 hours (the time is kept on flash, so this can never loop)
+ev_wifi_hang() {
+    local now f=/tmp/mwadmin/wifihang last_wr last_rb n
+    now=$(date +%s); mkdir -p /tmp/mwadmin
+    last_wr=$(cat /tmp/mwadmin/wifi_restart 2>/dev/null || echo 0)
+    last_rb=$(cat /etc/mwadmin/wifi_reboot 2>/dev/null || echo 0)
+    if [ "$1" = "timeout" ]; then
+        echo "$now" >> "$f"
+        n=$(awk -v t=$((now - 180)) '$1 >= t' "$f" | wc -l)
+        awk -v t=$((now - 180)) '$1 >= t' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+        [ "$n" -ge 5 ] || return 0
+    fi
+    if [ $((now - last_wr)) -gt 900 ]; then
+        [ "$1" = "noup" ] && return 0                   # a radio that will not start after a normal change: leave it
+        echo "$now" > /tmp/mwadmin/wifi_restart; : > "$f"
+        ev_add wifi warn "The Wi-Fi chip stopped answering (driver timeouts); restarting the Wi-Fi to bring it back"
+        ( wifi down; sleep 4; wifi up ) >/dev/null 2>&1 &
+    elif [ $((now - last_rb)) -gt 21600 ]; then
+        echo "$now" > /etc/mwadmin/wifi_reboot
+        ev_add power warn "The Wi-Fi chip is still stuck after a Wi-Fi restart; restarting the router to bring it back"
+        cp /tmp/mwadmin-heartbeat "$EV_BEAT" 2>/dev/null
+        ( sh /usr/lib/mwadmin/events.sh push >/dev/null 2>&1; sync; sleep 3; reboot ) >/dev/null 2>&1 &
+    fi
+}
+
 ev_watch() {
     ev_boot_check
     ( sleep 60; ev_uplink_watch ) >/dev/null 2>&1 &
@@ -331,6 +361,11 @@ ev_watch() {
             *"mwan3track"*" is offline"*|*"mwan3track"*" is online"*)
                 w=$(printf '%s' "$line" | sed -nE 's/.*Interface (wan[0-9]).* is (offline|online).*/\1 \2/p')
                 [ -n "$w" ] && ev_line_change "${w% *}" "${w#* }" ;;
+            # the Wi-Fi chip hung: one clear event and a recovery, not hundreds of error lines (ev_wifi_hang)
+            *"mt76"*"Message"*"timeout"*|*"mt7615e"*"Message"*"timeout"*|*"mt7915e"*"Message"*"timeout"*|*"mt7921e"*"Message"*"timeout"*)
+                ev_wifi_hang timeout ;;
+            *"hostapd"*"Could not set interface"*"UP"*)
+                ev_wifi_hang noup ;;
             *"procd: - shutdown -"*|*"procd: - reboot -"*)
                 ev_add power warn "Router is restarting"
                 cp /tmp/mwadmin-heartbeat "$EV_BEAT" 2>/dev/null ;;

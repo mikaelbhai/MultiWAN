@@ -220,9 +220,22 @@ class App(tk.Tk):
             l = tk.Label(side, text="%d  %s" % (i + 1, s), fg="#94a3b8", bg="#0f172a", font=("Segoe UI", 10), anchor="w")
             l.pack(fill="x", padx=20, pady=5); self.step_lbls.append(l)
         main = tk.Frame(self, bg="#eef1f6"); main.pack(side="left", fill="both", expand=True)
+        # the Back / Next bar is packed FIRST, at the bottom: it keeps its place however tall a page grows
+        # (with More options open, the Settings page used to push it off the window for good)
+        nav = tk.Frame(main, bg="#eef1f6"); nav.pack(side="bottom", fill="x", padx=22, pady=(0, 18))
         self.body = tk.Frame(main, bg="white", highlightthickness=1, highlightbackground="#d7dce5")
         self.body.pack(fill="both", expand=True, padx=22, pady=(22, 10))
-        nav = tk.Frame(main, bg="#eef1f6"); nav.pack(fill="x", padx=22, pady=(0, 18))
+        # the page itself scrolls when it is taller than the window (scroll bar, mouse wheel)
+        self.canvas = tk.Canvas(self.body, bg="white", highlightthickness=0, bd=0)
+        self.vsb = ttk.Scrollbar(self.body, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = tk.Frame(self.canvas, bg="white")
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self._fit_h = None
+        self.inner.bind("<Configure>", lambda e: self._fit())
+        self.canvas.bind("<Configure>", lambda e: (self.canvas.itemconfigure(self._win, width=e.width), self._fit()))
+        self.bind_all("<MouseWheel>", self._wheel)
         self.back_b = ttk.Button(nav, text="Back", command=self.back); self.back_b.pack(side="left")
         self.next_b = ttk.Button(nav, text="Next", style="Primary.TButton", command=self.next); self.next_b.pack(side="right")
         self.page = 0
@@ -249,18 +262,36 @@ class App(tk.Tk):
             except queue.Empty: break
             try: fn()
             except tk.TclError: pass          # an update for a page that is no longer shown: drop it, keep the queue going
+        try: self._fit()                      # a page that grew or shrank (More options, a mode, an error line) is re-measured
+        except Exception: pass
         self.after(100, self._pump)
     def ui(self, fn): self.q.put(fn)
     def bg(self, fn): threading.Thread(target=fn, daemon=True).start()
 
+    def _fit(self):
+        # the page is at least as tall as the visible area (pages lay out with expand / bottom), taller when needed
+        req, vis = self.inner.winfo_reqheight(), max(1, self.canvas.winfo_height())
+        h = max(req, vis)
+        if h != self._fit_h:
+            self._fit_h = h; self.canvas.itemconfigure(self._win, height=h)
+        self.canvas.configure(scrollregion=(0, 0, self.canvas.winfo_width(), h))
+        if req > vis + 2:
+            if not self.vsb.winfo_ismapped(): self.vsb.pack(side="right", fill="y", before=self.canvas)
+        elif self.vsb.winfo_ismapped():
+            self.vsb.pack_forget(); self.canvas.yview_moveto(0)
+
+    def _wheel(self, e):
+        if self.vsb.winfo_ismapped(): self.canvas.yview_scroll(int(-e.delta / 120), "units")
+
     def clear(self):
-        for w in self.body.winfo_children(): w.destroy()
-        f = tk.Frame(self.body, bg="white"); f.pack(fill="both", expand=True, padx=26, pady=22)
+        for w in self.inner.winfo_children(): w.destroy()
+        self._fit_h = None; self.canvas.yview_moveto(0)
+        f = tk.Frame(self.inner, bg="white"); f.pack(fill="both", expand=True, padx=26, pady=22)
         return f
 
     def head(self, f, title, sub=None):
         ttk.Label(f, text=title, style="H.TLabel").pack(anchor="w")
-        if sub: ttk.Label(f, text=sub, style="Sub.TLabel", wraplength=540, justify="left").pack(anchor="w", pady=(4, 14))
+        if sub: ttk.Label(f, text=sub, style="Sub.TLabel", wraplength=470, justify="left").pack(anchor="w", pady=(4, 14))
 
     def field(self, f, label, var, show=None, width=44):
         r = tk.Frame(f, bg="white"); r.pack(anchor="w", fill="x", pady=4)
@@ -295,7 +326,7 @@ class App(tk.Tk):
         self.field(f, "API key", self.v_key, width=50)
         self.v_skip = tk.BooleanVar(value=False)
         ttk.Checkbutton(f, text="Skip: install without joining a website", variable=self.v_skip).pack(anchor="w", pady=(10, 0))
-        self.acc_msg = ttk.Label(f, text="", style="Sub.TLabel", wraplength=540); self.acc_msg.pack(anchor="w", pady=12)
+        self.acc_msg = ttk.Label(f, text="", style="Sub.TLabel", wraplength=470); self.acc_msg.pack(anchor="w", pady=12)
 
     # Sign in with the browser: the website gives a short code, the browser opens the website where the person (signed
     # in) presses Connect after checking the code matches; this then receives a key valid 24 hours, once (link.php).
@@ -476,11 +507,11 @@ class App(tk.Tk):
         ttk.Radiobutton(f, text="Its original %s software" % {"linksys": "Linksys", "tplink": "TP-Link"}.get(m["stock"], "maker's"), value="stock", variable=self.v_now).pack(anchor="w")
         if m.get("generic"):
             ttk.Label(f, text="Some routers need a special first step to get OpenWrt on. The installer opens OpenWrt's page for this model after the download: follow it if the maker's update page refuses the file.",
-                      style="Sub.TLabel", wraplength=540).pack(anchor="w", pady=(2, 6))
+                      style="Sub.TLabel", wraplength=470).pack(anchor="w", pady=(2, 6))
         ttk.Radiobutton(f, text="OpenWrt already (it will be replaced with a clean copy)", value="openwrt", variable=self.v_now).pack(anchor="w")
         ttk.Radiobutton(f, text="OpenWrt %s already, freshly installed: skip this step" % FALLBACK_OPENWRT, value="skip", variable=self.v_now).pack(anchor="w")
         self.pb = ttk.Progressbar(f, length=520, mode="determinate"); self.pb.pack(anchor="w", pady=(18, 4))
-        self.ow_msg = ttk.Label(f, text="", style="Sub.TLabel", wraplength=540); self.ow_msg.pack(anchor="w")
+        self.ow_msg = ttk.Label(f, text="", style="Sub.TLabel", wraplength=470); self.ow_msg.pack(anchor="w")
         self.next_b.configure(text="Download")
 
     def n2(self):
@@ -530,7 +561,7 @@ class App(tk.Tk):
         if m.get("generic") and self.state_["image_kind"] != "openwrt": steps = FLASH_STEPS["generic"]
         self.head(f, "Put OpenWrt on the router", "Follow these steps, then press Next. The installer waits for the router to come back with OpenWrt.")
         for i, s in enumerate(steps):
-            ttk.Label(f, text="%d.  %s" % (i + 1, s), wraplength=540, justify="left").pack(anchor="w", pady=3)
+            ttk.Label(f, text="%d.  %s" % (i + 1, s), wraplength=470, justify="left").pack(anchor="w", pady=3)
         r = tk.Frame(f, bg="white"); r.pack(anchor="w", pady=10)
         ttk.Label(r, text="File:").pack(side="left")
         e = ttk.Entry(r, width=62); e.insert(0, self.state_["image"]); e.configure(state="readonly"); e.pack(side="left", padx=6)
@@ -542,7 +573,7 @@ class App(tk.Tk):
             ttk.Button(b, text="OpenWrt's page for this model", command=lambda: webbrowser.open("https://openwrt.org/start?do=search&q=" + q)).pack(side="left", padx=(8, 0))
         ttk.Button(b, text="Show the file", command=lambda: subprocess.Popen(["explorer", "/select,", self.state_["image"]])).pack(side="left", padx=8)
         ttk.Label(f, text="If something goes wrong: unplug the router's power, plug it back in and hold the Reset button while it starts; "
-                  "OpenWrt then starts in safe mode at 192.168.1.1.", style="Sub.TLabel", wraplength=540).pack(anchor="w", pady=(14, 0))
+                  "OpenWrt then starts in safe mode at 192.168.1.1.", style="Sub.TLabel", wraplength=470).pack(anchor="w", pady=(14, 0))
         self.next_b.configure(text="It is updating: wait for it")
 
     def n3(self): self.show(4)
@@ -570,18 +601,18 @@ class App(tk.Tk):
         ttk.Label(f, text="How will it be used?").pack(anchor="w", pady=(14, 2))
         ttk.Radiobutton(f, text="Mode 2: behind another router", value="router2", variable=self.v_mode, command=self._draw_lines).pack(anchor="w")
         ttk.Label(f, text="Its internet port goes into a LAN port of your main router (or a modem). It gives its own Wi-Fi and "
-                          "follows the main router's rules.", style="Sub.TLabel", wraplength=520).pack(anchor="w", padx=(22, 0))
+                          "follows the main router's rules.", style="Sub.TLabel", wraplength=450).pack(anchor="w", padx=(22, 0))
         ttk.Radiobutton(f, text="Mode 1: main router", value="router", variable=self.v_mode, command=self._draw_lines).pack(anchor="w", pady=(6, 0))
         ttk.Label(f, text="It takes the internet lines itself and switches between them when one fails.",
-                  style="Sub.TLabel", wraplength=520).pack(anchor="w", padx=(22, 0))
+                  style="Sub.TLabel", wraplength=450).pack(anchor="w", padx=(22, 0))
         self.linebox = tk.Frame(f, bg="white"); self.linebox.pack(anchor="w", fill="x", padx=(22, 0))
         self._draw_lines()
         ttk.Label(f, text="The internet port gets its connection by itself (automatic, DHCP).", style="Sub.TLabel",
-                  wraplength=540).pack(anchor="w", pady=(10, 0))
+                  wraplength=470).pack(anchor="w", pady=(10, 0))
         self.more_open = getattr(self, "more_open", False) or self.state_["image_kind"] in ("openwrt",)
         self.more_b = ttk.Button(f, text="", command=self._toggle_more); self.more_b.pack(anchor="w", pady=(12, 0))
         self.morebox = tk.Frame(f, bg="white"); self.morebox.pack(anchor="w", fill="x")
-        self.set_msg = ttk.Label(f, text="", style="Bad.TLabel", wraplength=540); self.set_msg.pack(anchor="w", pady=6)
+        self.set_msg = ttk.Label(f, text="", style="Bad.TLabel", wraplength=470); self.set_msg.pack(anchor="w", pady=6)
         self._draw_more()
         self.next_b.configure(text="Install")
 
@@ -605,11 +636,11 @@ class App(tk.Tk):
         self.field(f, "Router name", self.v["name"])
         self.field(f, "Router password", self.v["pw"])
         ttk.Label(f, text="Made for you; it is shown again at the end so you can keep it. At least 10 characters if you change it.",
-                  style="Sub.TLabel", wraplength=540).pack(anchor="w")
+                  style="Sub.TLabel", wraplength=470).pack(anchor="w")
         ttk.Label(f, text="Internet port:").pack(anchor="w", pady=(10, 2))
         r = tk.Frame(f, bg="white"); r.pack(anchor="w")
         for t, v in [("Automatic (most connections)", "dhcp"), ("Fixed address", "static"), ("PPPoE (username and password)", "pppoe")]:
-            ttk.Radiobutton(r, text=t, value=v, variable=self.v["wan"], command=self._wan_fields).pack(side="left", padx=(0, 12))
+            ttk.Radiobutton(r, text=t, value=v, variable=self.v["wan"], command=self._wan_fields).pack(anchor="w")
         self.wanbox = tk.Frame(f, bg="white"); self.wanbox.pack(anchor="w", fill="x")
         self._wan_fields()
         self.field(f, "Router address", self.v["lan"], width=18)
@@ -814,7 +845,7 @@ class App(tk.Tk):
         if g.get("mode") == "router2":
             ttk.Label(f, text=("Mode 2: it runs behind your main router." if mr.startswith("router2") else
                                "It could not switch to Mode 2 (%s), so it runs as a main router (Mode 1). You can switch it in the panel, Operating mode." % (mr or "no answer")),
-                      style="Ok.TLabel" if mr.startswith("router2") else "Bad.TLabel", wraplength=540).pack(anchor="w", pady=4)
+                      style="Ok.TLabel" if mr.startswith("router2") else "Bad.TLabel", wraplength=470).pack(anchor="w", pady=4)
         ttk.Label(f, text="Panel: http://%s:8080" % ip).pack(anchor="w", pady=4)
         pw = g.get("pw", "")
         self.pw_kept = not pw
@@ -824,7 +855,7 @@ class App(tk.Tk):
                      font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=12, pady=(10, 0))
             tk.Label(box, text=("You sign in to the router's panel with it. At the first sign-in the panel asks you to choose your own."
                                 if g.get("pw_made") else "You sign in to the router's panel with it."),
-                     bg="#fef9c3", fg="#713f12", font=("Segoe UI", 9), wraplength=520, justify="left").pack(anchor="w", padx=12)
+                     bg="#fef9c3", fg="#713f12", font=("Segoe UI", 9), wraplength=450, justify="left").pack(anchor="w", padx=12)
             row = tk.Frame(box, bg="#fef9c3"); row.pack(anchor="w", padx=12, pady=(6, 10))
             tk.Label(row, text=pw, bg="#fef9c3", fg="#0f172a", font=("Consolas", 18, "bold")).pack(side="left")
             self.kept_lbl = tk.Label(box, text="", bg="#fef9c3", fg="#047857", font=("Segoe UI", 9))
@@ -859,11 +890,11 @@ class App(tk.Tk):
             else:
                 txt, sty = ("It could not join %s (%s). Join it from the panel: Remote Access, Show QR code, and scan it with your phone."
                             % (site, self.state_.get("join_reason", "no answer"))), "Bad.TLabel"
-            ttk.Label(f, text=txt, style=sty, wraplength=540).pack(anchor="w", pady=4)
+            ttk.Label(f, text=txt, style=sty, wraplength=470).pack(anchor="w", pady=4)
         ttk.Label(f, text=("Its internet port goes into a LAN port of your main router." if g.get("mode") == "router2" else
                            "Plug each internet line into its port: the main line into the internet port" + (", the second into LAN port 1" if g.get("l2") else "") +
                            (", the third into LAN port 2" if g.get("l3") else "") + "."),
-                  style="Sub.TLabel", wraplength=540).pack(anchor="w", pady=8)
+                  style="Sub.TLabel", wraplength=470).pack(anchor="w", pady=8)
         b = tk.Frame(f, bg="white"); b.pack(anchor="w", pady=10)
         ttk.Button(b, text="Open the panel", command=lambda: webbrowser.open("http://%s:8080" % ip)).pack(side="left")
         if self.state_.get("site"):
