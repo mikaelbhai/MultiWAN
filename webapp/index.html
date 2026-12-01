@@ -2620,7 +2620,7 @@ function wifiSimpleHtml(id) {
     try { svg = window.qrSvg ? qrSvg(wifiQrText(j.ssid, j.key, open), 200) : ''; } catch (e) { svg = ''; }
     qrBox = '<div class="ws-qr">' + (svg ? '<div class="ws-qr-img">' + svg + '</div><div><b>Scan to join ' + esc(j.ssid) + '</b><span>Point a phone camera at the code and tap the Wi-Fi notice. Works on iPhone and Android.</span>' +
         '<div class="ws-qr-acts"><button class="btn sm" data-ws-png>' + ic('down', 'sm') + 'Download picture</button>' +
-        (navigator.share ? '<button class="btn sm" data-ws-share>' + ic('up', 'sm') + 'Share</button>' : '') + '</div>' +
+        '<button class="btn sm" data-ws-share>' + ic('up', 'sm') + 'Share</button></div>' +
         '<span class="ws-qr-hint">The picture also shows the name and password, for anyone who cannot scan.</span></div>'
       : '<div><b>No QR code for this one</b><span>The name and password together are too long for the code. Type them in instead.</span></div>') + '</div>';
   }
@@ -2707,9 +2707,21 @@ function wireWifi(el, id) {
       wifiCardPng(j.ssid, j.key, open0).then(function (blob) {
         var f = new File([blob], fname, { type: 'image/png' });
         var data = { files: [f], title: 'Wi-Fi: ' + j.ssid, text: 'Wi-Fi: ' + j.ssid + (open0 ? '' : '\nPassword: ' + j.key) };
-        if (navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share(data);
-        return navigator.share({ title: data.title, text: data.text });     // no picture sharing here: the text at least
+        // Chrome / Edge on Windows, Safari, phones: the system share window (WhatsApp, Mail, Nearby Share, ...)
+        if (navigator.share && navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share(data);
+        // no share window in this browser: the picture goes on the clipboard, ready to paste into a chat or email
+        if (navigator.clipboard && window.ClipboardItem) {
+          return navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(function () {
+            toast('Picture copied. Paste it into WhatsApp, an email or a chat (Ctrl+V).');
+          }, function () { return shareFallback(blob); });
+        }
+        return shareFallback(blob);
       }).catch(function (e) { if (e && e.name !== 'AbortError') toast('Could not share. Use Download picture instead.', true); });
+    };
+    var shareFallback = function (blob) {        // last resort: save it, so it can be attached by hand
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      toast('This browser cannot share directly, so the picture was saved. Attach it to a message.');
     };
     var on = $('[data-ws-on]', el); if (on) on.onchange = function () {
       if (on.checked) { wifiSend(id, { on: 1 }, 'Wi-Fi on. It is back in a few seconds.'); return; }
