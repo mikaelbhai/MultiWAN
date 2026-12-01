@@ -691,6 +691,8 @@ code.wpw { font: 600 13px var(--mono); color: var(--ink); background: var(--inse
 .ws-qr-img { background: #fff; padding: 8px; border-radius: 12px; line-height: 0; flex: none; }
 .ws-qr-img svg { width: 200px; height: 200px; }
 .ws-qr b { display: block; }
+.ws-qr-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.ws-qr .ws-qr-hint { margin-top: 6px; font-size: 12px; }
 .ws-qr span { display: block; font-size: 13px; color: var(--ink-3); }
 .ws-mesh { margin-top: 10px; border-top: 1px solid var(--line); }
 @media (max-width: 560px) { .ws-qr { flex-direction: column; text-align: center; } .ws-pw { flex-wrap: wrap; } }
@@ -2525,6 +2527,48 @@ function wifiQrText(ssid, key, open) {
   var e = function (t) { return String(t || '').replace(/([\\;,:"])/g, '\\$1'); };
   return 'WIFI:T:' + (open ? 'nopass' : 'WPA') + ';S:' + e(ssid) + ';' + (open ? '' : 'P:' + e(key) + ';') + ';';
 }
+// A shareable picture: the QR code, and under it the Wi-Fi name and password written out (for anyone who cannot scan).
+// 1080 x 1350 PNG in the page's own fonts (Sora, Plus Jakarta Sans, JetBrains Mono for the password: 1 / l / I differ).
+function wifiCardPng(ssid, key, open) {
+  var W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H;
+  var g = c.getContext('2d');
+  var fonts = ['700 64px Sora', '700 56px Sora', '600 30px "Plus Jakarta Sans"', '600 48px "JetBrains Mono"'];
+  var ready = document.fonts && document.fonts.load ? Promise.all(fonts.map(function (f) { return document.fonts.load(f).catch(function () {}); })) : Promise.resolve();
+  return ready.then(function () {
+    var fit = function (text, weight, size, family, maxW, min) {      // shrink a long name / password to the width
+      var px = size; g.font = weight + ' ' + px + 'px ' + family;
+      while (g.measureText(text).width > maxW && px > min) { px -= 2; g.font = weight + ' ' + px + 'px ' + family; }
+      return px;
+    };
+    var round = function (x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+    // background and card
+    var bg = g.createLinearGradient(0, 0, W, H); bg.addColorStop(0, '#eef4ff'); bg.addColorStop(1, '#f5f0ff');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    g.save(); g.shadowColor = 'rgba(15,23,42,.12)'; g.shadowBlur = 40; g.shadowOffsetY = 12;
+    round(60, 60, W - 120, H - 120, 48); g.fillStyle = '#fff'; g.fill(); g.restore();
+    var band = g.createLinearGradient(60, 0, W - 60, 0); band.addColorStop(0, '#2563eb'); band.addColorStop(1, '#7c3aed');
+    g.save(); round(60, 60, W - 120, H - 120, 48); g.clip(); g.fillStyle = band; g.fillRect(60, 60, W - 120, 14); g.restore();
+    g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    g.fillStyle = '#0f172a'; g.font = '700 64px Sora'; g.fillText('Join the Wi-Fi', W / 2, 190);
+    g.fillStyle = '#64748b'; g.font = '500 30px "Plus Jakarta Sans"'; g.fillText('Point your phone camera at the code', W / 2, 240);
+    // the code
+    var q = window.qrMatrix(wifiQrText(ssid, key, open)), n = q.size, box = 600, cell = Math.floor(box / (n + 8)), size = cell * (n + 8);
+    var x0 = (W - size) / 2, y0 = 290;
+    g.fillStyle = '#fff'; g.fillRect(x0, y0, size, size);
+    g.fillStyle = '#0f172a';
+    for (var r = 0; r < n; r++) for (var k = 0; k < n; k++) if (q.modules[r][k]) g.fillRect(x0 + (k + 4) * cell, y0 + (r + 4) * cell, cell, cell);
+    // name and password, written out
+    var y = y0 + size + 70, maxW = W - 220;
+    g.fillStyle = '#64748b'; g.font = '600 30px "Plus Jakarta Sans"'; g.fillText('WI-FI NAME', W / 2, y);
+    fit(ssid, '700', 56, 'Sora', maxW, 26); g.fillStyle = '#0f172a'; g.fillText(ssid, W / 2, y + 70);
+    y += 160;
+    g.fillStyle = '#64748b'; g.font = '600 30px "Plus Jakarta Sans"'; g.fillText('PASSWORD', W / 2, y);
+    var pw = open ? 'No password needed' : key;
+    if (open) { g.font = '700 48px Sora'; } else { fit(pw, '600', 52, '"JetBrains Mono"', maxW, 22); }
+    g.fillStyle = '#0f172a'; g.fillText(pw, W / 2, y + 68);
+    return new Promise(function (ok, bad) { c.toBlob(function (b) { b ? ok(b) : bad(new Error('no picture')); }, 'image/png'); });
+  });
+}
 function wifiHtml(id) {
   var w = WIFI[id];
   if (w && w.simple) return wifiSimpleHtml(id) + meshHtml(id);
@@ -2574,7 +2618,10 @@ function wifiSimpleHtml(id) {
   if (w.qr) {
     var svg = '';
     try { svg = window.qrSvg ? qrSvg(wifiQrText(j.ssid, j.key, open), 200) : ''; } catch (e) { svg = ''; }
-    qrBox = '<div class="ws-qr">' + (svg ? '<div class="ws-qr-img">' + svg + '</div><div><b>Scan to join ' + esc(j.ssid) + '</b><span>Point a phone camera at the code and tap the Wi-Fi notice. Works on iPhone and Android.</span></div>'
+    qrBox = '<div class="ws-qr">' + (svg ? '<div class="ws-qr-img">' + svg + '</div><div><b>Scan to join ' + esc(j.ssid) + '</b><span>Point a phone camera at the code and tap the Wi-Fi notice. Works on iPhone and Android.</span>' +
+        '<div class="ws-qr-acts"><button class="btn sm" data-ws-png>' + ic('down', 'sm') + 'Download picture</button>' +
+        (navigator.share ? '<button class="btn sm" data-ws-share>' + ic('up', 'sm') + 'Share</button>' : '') + '</div>' +
+        '<span class="ws-qr-hint">The picture also shows the name and password, for anyone who cannot scan.</span></div>'
       : '<div><b>No QR code for this one</b><span>The name and password together are too long for the code. Type them in instead.</span></div>') + '</div>';
   }
   return head +
@@ -2648,6 +2695,22 @@ function wireWifi(el, id) {
       });
     };
     var qb = $('[data-ws-qr]', el); if (qb) qb.onclick = function () { w.qr = !w.qr; paintWifi(id); };
+    var open0 = !j.encryption || j.encryption === 'none' || j.encryption === 'owe';
+    var fname = 'WiFi-' + (j.ssid || 'network').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') + '.png';
+    var pg = $('[data-ws-png]', el); if (pg) pg.onclick = function () {
+      wifiCardPng(j.ssid, j.key, open0).then(function (blob) {
+        var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname;
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      }).catch(function () { toast('Could not make the picture.', true); });
+    };
+    var sb = $('[data-ws-share]', el); if (sb) sb.onclick = function () {
+      wifiCardPng(j.ssid, j.key, open0).then(function (blob) {
+        var f = new File([blob], fname, { type: 'image/png' });
+        var data = { files: [f], title: 'Wi-Fi: ' + j.ssid, text: 'Wi-Fi: ' + j.ssid + (open0 ? '' : '\nPassword: ' + j.key) };
+        if (navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share(data);
+        return navigator.share({ title: data.title, text: data.text });     // no picture sharing here: the text at least
+      }).catch(function (e) { if (e && e.name !== 'AbortError') toast('Could not share. Use Download picture instead.', true); });
+    };
     var on = $('[data-ws-on]', el); if (on) on.onchange = function () {
       if (on.checked) { wifiSend(id, { on: 1 }, 'Wi-Fi on. It is back in a few seconds.'); return; }
       on.checked = true;
