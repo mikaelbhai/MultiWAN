@@ -40,16 +40,56 @@ answer() {   # id method path body
 [ -n "$TOK" ] || { logger -t mwrelay "no portal token; HTTPS channel not started"; sleep 60; exit 1; }
 [ -s "$CAB" ] || cat /etc/ssl/certs/ca-certificates.crt /usr/lib/mwadmin/le-intermediates.pem > "$CAB" 2>/dev/null
 
-while true; do
-    [ "$(uget_d mwadmin.relay.enabled 1)" = "1" ] || { sleep 60; continue; }
-    r=$(curl_any -s -m 35 --connect-timeout 8 --cacert "$CAB" "$BASE/relay.php?token=$TOK" 2>/dev/null)
-    case "$r" in *'"ok":true'*) ;; *) sleep 10; continue ;; esac
-    n=0
+# run every call in a relay.php answer; prints how many there were
+take_calls() {
+    local r="$1" n=0 id m p bd
     while id=$(printf '%s' "$r" | jsonfilter -e "@.calls[$n].id" 2>/dev/null) && [ -n "$id" ]; do
         m=$(printf '%s' "$r" | jsonfilter -e "@.calls[$n].method")
         p=$(printf '%s' "$r" | jsonfilter -e "@.calls[$n].path")
         bd=$(printf '%s' "$r" | jsonfilter -e "@.calls[$n].body")
-        ( answer "$id" "$m" "$p" "$bd" ) &
+        # detached from this function's output: it is read through $(...), which would otherwise wait for every answer
+        ( answer "$id" "$m" "$p" "$bd" ) </dev/null >/dev/null 2>&1 &
         n=$((n + 1))
     done
+    echo "$n"
+}
+
+# How it waits for calls:
+#  * wake file (website that names one in its answers): read a small static file every 2 s, and ask relay.php only
+#    when that file changed (a call is queued) or once a minute (so the website knows this router is there). A static
+#    file costs the web server nothing; the old way held a PHP worker per router all the time and slowed the website.
+#  * long wait (older website): relay.php holds the request up to 20 s, then again.
+WAKE=""; LAST=""; BEAT=0
+while true; do
+    [ "$(uget_d mwadmin.relay.enabled 1)" = "1" ] || { sleep 60; continue; }
+    if [ -z "$WAKE" ]; then
+        r=$(curl_any -s -m 35 --connect-timeout 8 --cacert "$CAB" "$BASE/relay.php?token=$TOK&wait=0" 2>/dev/null)
+        case "$r" in *'"ok":true'*) ;; *) sleep 10; continue ;; esac
+        take_calls "$r" >/dev/null
+        BEAT=$(date +%s)
+        w=$(printf '%s' "$r" | jsonfilter -e '@.wake' 2>/dev/null)
+        if printf '%s' "$w" | grep -qE '^relay-wake/[a-f0-9]{32}\.txt$'; then
+            WAKE="$w"; logger -t mwrelay "website channel: watching its wake file (no PHP worker held)"
+        else
+            # an older website: the long wait, as before
+            r=$(curl_any -s -m 35 --connect-timeout 8 --cacert "$CAB" "$BASE/relay.php?token=$TOK" 2>/dev/null)
+            case "$r" in *'"ok":true'*) take_calls "$r" >/dev/null ;; *) sleep 10 ;; esac
+        fi
+        continue
+    fi
+    now=$(date +%s)
+    w=$(curl -s -m 8 --connect-timeout 5 --cacert "$CAB" "$BASE/$WAKE?t=$now" 2>/dev/null | head -c 64)
+    case "$w" in [0-9]*) ;; *) w="" ;; esac                 # an error page is not a wake stamp
+    if { [ -n "$w" ] && [ "$w" != "$LAST" ]; } || [ $((now - BEAT)) -ge 50 ]; then
+        r=$(curl_any -s -m 35 --connect-timeout 8 --cacert "$CAB" "$BASE/relay.php?token=$TOK&wait=0" 2>/dev/null)
+        case "$r" in
+            *'"ok":true'*)
+                BEAT=$now; [ -n "$w" ] && LAST="$w"
+                printf '%s' "$r" | grep -q '"wake"' || { WAKE=""; continue; }      # the website went back to an old copy
+                [ "$(take_calls "$r")" -gt 0 ] && continue                       # maybe more queued: ask again now
+                ;;
+            *) sleep 10; continue ;;
+        esac
+    fi
+    sleep 2
 done

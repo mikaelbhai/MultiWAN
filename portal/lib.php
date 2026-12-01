@@ -406,6 +406,38 @@ function relay_alive(int $routerId): int {
     return (int) ($st->fetchColumn() ?: 0);
 }
 
+// The wake file: a tiny static file next to relay.php that a router reads every 2 s, and that changes whenever a call
+// is queued for it. A static file costs the web server almost nothing; the old way (relay.php holding the router's
+// request open for 20 s, again and again) kept one PHP worker busy per router all the time, and on a busy shared host
+// the website's own pages then waited for a worker (seen on baytaar.com, Dec 1 2026: 1 to 23 s). The name comes from
+// the router's token, so only that router knows where its file is.
+function relay_wake_name(string $token): string {
+    return 'relay-wake/' . substr(hash('sha256', 'wake|' . $token), 0, 32) . '.txt';
+}
+function relay_wake_dirs(): array {
+    // every web folder that has a relay.php (the site may run at the root and at /router/): the router reads the one
+    // next to the relay.php it was given
+    $d = dirname($_SERVER['SCRIPT_FILENAME'] ?? __FILE__);
+    $out = [];
+    foreach ([$d, dirname($d), $d . '/router'] as $x) {
+        if (is_file($x . '/relay.php') && ($rp = realpath($x))) $out[$rp] = $rp;
+    }
+    return array_values($out);
+}
+function relay_wake_touch(string $token): void {
+    $name = relay_wake_name($token);
+    $stamp = sprintf('%.6f-%d', microtime(true), random_int(0, 999999));
+    foreach (relay_wake_dirs() as $d) {
+        if (!is_dir($d . '/relay-wake')) @mkdir($d . '/relay-wake', 0755);
+        @file_put_contents($d . '/' . $name . '.new', $stamp) && @rename($d . '/' . $name . '.new', $d . '/' . $name);
+    }
+}
+function relay_wake(int $routerId): void {
+    $st = db()->prepare('SELECT token FROM routers WHERE id = ?'); $st->execute([$routerId]);
+    $tok = (string) ($st->fetchColumn() ?: ''); $st->closeCursor();
+    if ($tok !== '') relay_wake_touch($tok);
+}
+
 function relay_call(int $routerId, string $method, string $path, string $body, int $timeout): ?array {
     if (relay_alive($routerId) < time() - 75) return null;      // router is not polling: offline
     $pdo = relay_db();
@@ -413,6 +445,7 @@ function relay_call(int $routerId, string $method, string $path, string $body, i
     $pdo->prepare('INSERT INTO relay (router_id, created, method, path, body) VALUES (?, ?, ?, ?, ?)')
         ->execute([$routerId, time(), $method, $path, $body]);
     $id = (int) $pdo->lastInsertId();
+    relay_wake($routerId);                                       // a router on the wake file picks it up within ~2 s
     $until = microtime(true) + min($timeout, 40);
     $st = $pdo->prepare('SELECT state, code, ctype, disp, resp FROM relay WHERE id = ?');
     while (microtime(true) < $until) {
