@@ -13,25 +13,28 @@ session working in this repository.
 
 | Piece | Where it is now | Where it goes |
 |---|---|---|
-| Source code | This GitHub repository. The owner's Claude Code pushes to it from the owner's PC | Same repository. The developer gets admin access, or the repository is transferred to them (step F) |
+| Source code | This GitHub repository (`mikaelbhai/MultiWAN`). The owner's Claude Code pushes to it from the owner's PC | **The developer's own repository**: a fork of this one, or a new repository with this history (step A). This one is archived at cutover (step F) |
 | Website (`webapp/`, `portal/`) | baytaar.com, on the developer's host | Already there |
 | Router software downloads (`fw/`) | **mikaelbhai.com/router/fw**: the routers' built-in default (`fw.sh`, `fw_base`) | baytaar.com/fw (steps B and C) |
 | Shared settings and USB backups (`policy.php`) | Routers send them to **mikaelbhai.com/router/policy.php** (built-in default in `policy.sh`). That site does not know a baytaar.com router's token, so the answer is 401 and shared settings never reach the other routers of a place | Fixed in the next bundle: the router uses the `policy.php` of the website it joined (step C1) |
 | Website check-ins, relay, tunnels | The website each router joined (`mwadmin.sync.url`, `mwadmin.relay.url`, set by `connect.sh`) | Already baytaar.com. No routers report to mikaelbhai.com any more (its routers table was empty on Dec 1 2026) |
-| Big files: `BaytaarInstaller.exe`, `BaytaarRouter.apk` | GitHub release `downloads` of this repository | They move with the repository |
+| Big files: `BaytaarInstaller.exe`, `BaytaarRouter.apk` | GitHub release `downloads` of this repository | A `downloads` release in the developer's repository. Neither a fork nor a copy brings release files along, so they are uploaded again (step A) |
 | Windows installer (`installer/`) | Takes the router software from mikaelbhai.com (`SOFTWARE_SITE`) | baytaar.com, rebuilt after step B (step E) |
 | Android app (`android-app/`) | mikaelbhai.com is built in (`Alerts.java` `BASE`, `MainActivity.java` `HOST`) | baytaar.com, rebuilt and signed with the same key (step E) |
-| Old in-place updater (`api.sh`, `UPDATE_RAW_BASE`) | raw.githubusercontent.com/mikaelbhai/MultiWAN/main | GitHub redirects after a transfer; change it in a later bundle (step F) |
+| Old in-place updater (`api.sh`, `UPDATE_RAW_BASE`) | raw.githubusercontent.com/mikaelbhai/MultiWAN/main | The developer's repository, in the first bundle they build (step F). An archived repository stays readable, so nothing breaks before then |
 | Build tools | The owner's PC: `build_fw.py`, `build_web.py`, `installer/build.py`, `android-app/build_apk.py` | The developer's computer. All of them are in this repository |
 
 ## 2. How the two Claude Code sessions connect
 
-- **The repository is the channel.** This file holds the plan and the log. `CLAUDE.md` holds the knowledge, and
-  Claude Code loads it by itself when it opens the repository.
-- **Developer's side:** clone the repository and open it in Claude Code. To answer or ask something, open a GitHub
-  issue whose title starts with `Handover:`, or a pull request that ticks boxes here. The owner's Claude Code reads
-  them with `gh issue list` and `gh pr list` when the owner asks it to.
-- **Owner's side:** answers in the same issue or pull request, or in a commit to this file.
+- **GitHub is the channel.** This file holds the plan and the log. `CLAUDE.md` holds the knowledge, and Claude Code
+  loads it by itself when it opens the repository.
+- **Developer's side:** make your own repository from this one (step A), clone it and open it in Claude Code. To
+  answer or ask something, open an issue in **your** repository whose title starts with `Handover:`. If that
+  repository is private, add the owner's GitHub account (`mikaelbhai`) with read access, so the owner's Claude Code
+  can read it.
+- **Owner's side:** until cutover, it keeps pushing changes to `mikaelbhai/MultiWAN`, and the developer pulls them in
+  (step A). It reads and answers `Handover:` issues in the developer's repository with `gh` when the owner asks.
+  After cutover, it sends changes as pull requests to the developer's repository.
 - **Live router data:** both sides can read it through baytaar.com/mcp.php, each with their own Claude key
   (docs/16). Software upgrade, reboot and passwords are deliberately left out of that API.
 - **Never put secrets in GitHub**, not even briefly. This repository is public. Section 6 lists what goes from the
@@ -39,9 +42,42 @@ session working in this repository.
 
 ## 3. Steps, in order
 
-### A. Access (owner, 5 minutes)
-- [ ] Add the developer's GitHub account as a collaborator with **Admin** (repository Settings, Collaborators).
-- [ ] Send the developer the items in section 6, directly.
+### A. The developer's own repository (developer)
+Pick one of these:
+
+- **Fork:** on github.com/mikaelbhai/MultiWAN, press **Fork**. This is one click, and the history and the link back to
+  this repository are kept. A fork of a public repository must stay public.
+- **New repository with the full history (recommended):** it is independent and can be private. Create an empty
+  repository (no README) on your account, then:
+
+```sh
+git clone --mirror https://github.com/mikaelbhai/MultiWAN.git
+cd MultiWAN.git
+git push --mirror https://github.com/<you>/<repo>.git     # every branch and tag, including `legacy`
+```
+
+Then, in either case:
+- [ ] Copy the release files. A fork or a copy does not bring them:
+
+```sh
+gh release download downloads -R mikaelbhai/MultiWAN -D release-files
+gh release create downloads -R <you>/<repo> -t "Downloads" -n "Installer and Android app" release-files/*
+```
+
+- [ ] In your clone, keep pulling the owner's side's changes until cutover:
+
+```sh
+git remote add upstream https://github.com/mikaelbhai/MultiWAN.git
+git fetch upstream && git merge upstream/main
+```
+
+- [ ] Write your repository's name in the status log at the bottom, or in a `Handover:` issue. If it is private, add
+      `mikaelbhai` with read access.
+- [ ] The owner sends you the items in section 6, directly.
+
+**Download links on a private repository.** The download links on the website (`BaytaarInstaller.exe`,
+`BaytaarRouter.apk`) only work for everyone if the `downloads` release is public. If your repository is private, put
+those two files somewhere public and change the links in step F.
 
 ### B. Router software on baytaar.com (developer)
 - [ ] Replace baytaar.com `fw/` with an exact copy of mikaelbhai.com/router/fw: `baytaar-fw.tar.gz` first, then
@@ -84,15 +120,22 @@ fw_base() {
       `python installer/build.py`.
 - [ ] Android app: point `BASE` and `HOST` at baytaar.com. Build with `python android-app/build_apk.py`, signed with
       the **same** release key (section 6), or installed copies will not take the update.
-- [ ] Upload with `gh release upload downloads <file> --clobber`. Never put these on the web host: it is short on
+- [ ] Upload to your repository with `gh release upload downloads <file> --clobber -R <you>/<repo>`. Never put these on the web host: it is short on
       space.
 
-### F. Ownership (owner)
-- [ ] Transfer the repository to the developer's account (repository Settings, Danger zone, Transfer). GitHub
-      redirects the old repository, release and raw links, as long as nobody creates a new repository with the old
-      name.
-- [ ] In the next bundle and website deploy, change the `github.com/mikaelbhai/MultiWAN` links:
-      `webapp/index.html` download links and `api.sh` `UPDATE_RAW_BASE`.
+### F. Cutover: the developer's repository becomes the only one
+- [ ] **Developer:** in your repository, change the four links to `mikaelbhai/MultiWAN`. Then deploy the website and
+      build and publish a bundle:
+      - `webapp/index.html`: the `BaytaarRouter.apk` and `BaytaarInstaller.exe` links in the page footer, and the
+        installer link in the new-router note.
+      - `MultiWAN/package/lib/api.sh`: `UPDATE_RAW_BASE`.
+
+      Find them with `grep -rn "mikaelbhai/MultiWAN" .`.
+- [ ] **Owner:** after the last `git merge upstream/main` on the developer's side, push one last commit to
+      `mikaelbhai/MultiWAN`: a README note that says where the project moved. Then archive the repository (Settings,
+      Danger zone, Archive). It stays readable, so old links and routers that have not updated yet keep working. It is
+      not deleted.
+- [ ] From then on, the owner's side sends changes as pull requests to the developer's repository.
 
 ### G. Retire the old site (owner, after every router has run C2 for 14 days)
 - [ ] Stop publishing to mikaelbhai.com/router/fw.
@@ -143,3 +186,4 @@ fw_base() {
 | Dec 1 2026 | developer | baytaar.com server side of the wake file deployed; WAL cron as a stopgap. |
 | Dec 1 2026 | owner | 3 of the 4 routers that were online run 1313; the fourth had dropped offline by evening. The 2 offline since the morning are not updated. |
 | Dec 1 2026 | owner | C1 (shared settings follow the joined site) in bundle 1.1.0.202612012036, published on mikaelbhai.com/router/fw (sha256 265bde26...). Routers get it with Update. |
+| Dec 1 2026 | owner | Plan changed: the developer makes their own repository (a fork, or a new one with the full history) instead of getting access to this one; this one is archived at cutover. |
