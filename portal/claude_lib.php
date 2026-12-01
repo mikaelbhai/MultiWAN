@@ -204,7 +204,7 @@ function bt_call(array $user, ?array $key, string $call, array $a, ?array $limit
                           'place' => $r['location_id'] ? ($locs[(int) $r['location_id']] ?? null) : null,
                           'role_in_place' => in_array($r['role'], ['main', 'branch'], true) ? $r['role'] : null,
                           'online' => $r['last_seen'] && (int) $r['last_seen'] > time() - 300, 'last_seen' => $r['last_seen'] ? (int) $r['last_seen'] : null,
-                          'internet' => $s['internet'] ?? null, 'active_line' => $s['active_label'] ?? ($s['active_wan'] ?? null),
+                          'internet' => $s['internet'] ?? null, 'active_line' => ($s['active_label'] ?? '') !== '' ? $s['active_label'] : (($s['active_isp'] ?? '') !== '' ? $s['active_isp'] : ($s['active_wan'] ?? null)),
                           'devices' => $s['devices_total'] ?? null, 'location' => $s['location'] ?? null, 'software' => $caps['software'] ?? null];
             }
             return ['routers' => $out];

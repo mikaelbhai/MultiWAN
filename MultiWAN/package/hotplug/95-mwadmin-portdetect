@@ -48,6 +48,8 @@ case "$ACTION" in
         log "$INTERFACE up — starting automatic port test"
         # Detached: hotplug handlers must return promptly or they stall netifd.
         ( /usr/lib/mwadmin/portdetect.sh test "$INTERFACE" >/dev/null 2>&1 ) &
+        # a line whose network blocks ping must not look broken (trackfix.sh): checked once the line has settled
+        ( sleep 30; sh /usr/lib/mwadmin/trackfix.sh "$INTERFACE" >/dev/null 2>&1 ) &
         ;;
 
     ifdown)

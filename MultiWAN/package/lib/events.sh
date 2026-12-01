@@ -238,6 +238,17 @@ ev_uplink_watch() {
         else
             fails=$((fails + 1))
             [ "$fails" -eq 1 ] && t0=$(( $(date +%s) - 2 ))
+            # Pings lost is not yet the internet lost: some networks (the campus, Dec 1 2026) drop or rate-limit ping
+            # for half a minute at a time while web pages work, and every such minute was reported as a drop. Before
+            # calling it down, one web request: if it answers, the internet is there (asked again after a minute).
+            if [ "$fails" -eq 3 ] && [ "$down" = 0 ]; then
+                case "$(curl -s -m 6 -o /dev/null -w '%{http_code}' http://connectivitycheck.gstatic.com/generate_204 2>/dev/null)" in
+                    204|200|301|302)
+                        fails=-9; seen=1
+                        echo "up $(date +%s) (ping lost, web works)" > "$st"
+                        sleep 5; continue ;;
+                esac
+            fi
             if [ "$fails" -eq 3 ] && [ "$down" = 0 ] && [ "$seen" = 1 ]; then
                 down=1
                 gw=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
@@ -273,6 +284,11 @@ ev_line_change() {
               rm -f "$f.pending"
               # tell the website now, not at the next once-a-minute upload (a late "down" arrives together with the "up")
               sh /usr/lib/mwadmin/events.sh push >/dev/null 2>&1 ) >/dev/null 2>&1 &
+            # a line whose network only blocks ping is not down: trackfix.sh checks (at most every 30 min per line)
+            if [ $((t0 - $(cat "$f.tf" 2>/dev/null || echo 0))) -gt 1800 ]; then
+                echo "$t0" > "$f.tf"
+                ( sleep 20; sh /usr/lib/mwadmin/trackfix.sh "$i" ) >/dev/null 2>&1 &
+            fi
             ;;
         online)
             if [ "$prev" != "down" ]; then echo up > "$f"; return 0; fi
@@ -343,6 +359,8 @@ ev_watch() {
             # a website join the install could not finish (connect.sh cn_pending): try again every 5 minutes
             [ $((n % 5)) -eq 2 ] && [ -s /etc/mwadmin/join_pending ] && sh /usr/lib/mwadmin/connect.sh pending >/dev/null 2>&1
             [ $((n % 10)) -eq 3 ] && sh /usr/lib/mwadmin/archive.sh guard >/dev/null 2>&1
+            # provider, public IP and speed of each line: retried when the test at plug-in got nothing (portdetect.sh)
+            [ $((n % 5)) -eq 4 ] && sh /usr/lib/mwadmin/portdetect.sh refresh >/dev/null 2>&1
             # shared USB drives follow devices whose address changed (every 3 min)
             [ $((n % 3)) -eq 1 ] && [ -s /etc/mwadmin/drives ] && sh /usr/lib/mwadmin/drive.sh apply >/dev/null 2>&1
             n=$((n + 1))

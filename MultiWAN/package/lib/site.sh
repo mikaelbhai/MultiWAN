@@ -92,8 +92,19 @@ site_member() { printf '%s_m%s' "$1" "${1#wan}"; }
 site_priority() { uget "mwan3.$(site_member "$1").metric"; }
 
 site_portval() {
-    # one field out of the last port-test result for this WAN
-    local f="$MW_STATE/portdata/$1.json"
+    # one field out of the last port-test result for this WAN. Provider, public IP and where that IP is: the newest
+    # lookup first (portdetect.sh refresh, hourly and retried until it works), then the plug-in test.
+    local f="$MW_STATE/portdata/$1.json" k="" g v
+    case "$2" in
+        isp) k=isp ;; asn) k=as ;; public_ip) k=query ;; geo_city) k=city ;; geo_region) k=regionName ;; geo_country) k=country ;;
+    esac
+    if [ -n "$k" ]; then
+        for g in "$MW_RUN/ports/$1.ipinfo" "$MW_STATE/portdata/$1.ipinfo"; do
+            [ -s "$g" ] || continue
+            v=$(jsonfilter -i "$g" -e "@.$k" 2>/dev/null)
+            [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
+        done
+    fi
     [ -f "$MW_RUN/ports/$1.json" ] && f="$MW_RUN/ports/$1.json"
     [ -f "$f" ] || return 0
     jsonfilter -i "$f" -e "@.$2" 2>/dev/null

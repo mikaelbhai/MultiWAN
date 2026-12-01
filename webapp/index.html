@@ -337,6 +337,15 @@ main { max-width: 1120px; margin: 0 auto; padding: 30px 20px 64px; }
 .pl-node b { display: block; font: 700 14px var(--display); }
 .pl-node span { display: block; font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; }
 .pl-link { flex: 0 0 34px; display: grid; place-items: center; color: var(--ink-3); }
+button.pl-node { font: inherit; color: inherit; text-align: left; cursor: pointer; transition: border-color .2s, box-shadow .2s, background .2s, transform .2s; }
+button.pl-node:hover { border-color: rgba(37,99,235,.4); background: #fff; transform: translateY(-1px); }
+button.pl-node:focus-visible { outline: 2px solid var(--a1); outline-offset: 2px; }
+button.pl-node.on { background: #fff; border-color: var(--a1); box-shadow: 0 0 0 3px var(--accent-soft); }
+.pl-node .nt { display: block; min-width: 0; font-size: inherit; color: var(--ink); }
+.pl-node .ni svg { display: block; }
+.pl-bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 0; }
+.pl-bar .btn small { font-weight: 600; color: var(--ink-3); margin-left: 2px; }
+.pl-bar .btn.sel { background: var(--accent-soft); border-color: rgba(37,99,235,.35); color: var(--a1); }
 .pl-link.off { color: var(--bad); }
 .pl-sec { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
 .pl-sec > .pl-st { display: flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 8px; }
@@ -652,6 +661,39 @@ code.wpw { font: 600 13px var(--mono); color: var(--ink); background: var(--inse
 
 .l-btns { display: flex; gap: 8px; align-items: center; align-self: flex-start; }
 .l-btns .btn.sm { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Wi-Fi (one network) and Mesh, on the router card */
+.ws-main { margin-left: auto; }
+[data-sec-lines], #routers { scroll-margin-top: 84px; }
+.ws-form, .ws-bands, .ws-qr, .ws-off, [data-wifi] > .ws-mesh > .ws-band, [data-wifi] > .ws-mesh > .ws-note { margin-left: 22px; margin-right: 22px; }
+.ws-bands { margin-bottom: 8px; }
+[data-wifi] > .ws-off { margin-bottom: 18px; }
+[data-wifi] > .ws-mesh { padding-bottom: 14px; }
+.ws-form { display: grid; gap: 10px; margin-top: 6px; }
+.ws-f { display: grid; gap: 5px; }
+.ws-f > span:first-child { font: 700 12px var(--sans); color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; }
+.ws-f input { width: 100%; min-width: 0; }
+.ws-pw { display: flex; gap: 6px; align-items: center; }
+.ws-pw input { flex: 1; }
+.ws-acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ws-note { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.ws-bands { margin-top: 12px; border-top: 1px solid var(--line); }
+.ws-band { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.ws-band:last-child { border-bottom: 0; }
+.ws-band > div { flex: 1; min-width: 0; }
+.ws-band b { display: block; font: 700 14px var(--display); }
+.ws-band span { display: block; font-size: 12.5px; color: var(--ink-3); }
+.ws-band .tag, .ws-band label span { display: inline-flex; }
+.ws-off { display: flex; gap: 12px; align-items: center; padding: 14px; border-radius: var(--r-md); background: var(--inset); border: 1px solid var(--line); color: var(--ink-2); }
+.ws-off b { display: block; color: var(--ink); }
+.ws-off span { display: block; font-size: 13px; }
+.ws-qr { display: flex; gap: 16px; align-items: center; margin-top: 12px; padding: 14px; border-radius: var(--r-md); background: var(--inset); border: 1px solid var(--line); }
+.ws-qr-img { background: #fff; padding: 8px; border-radius: 12px; line-height: 0; flex: none; }
+.ws-qr-img svg { width: 200px; height: 200px; }
+.ws-qr b { display: block; }
+.ws-qr span { display: block; font-size: 13px; color: var(--ink-3); }
+.ws-mesh { margin-top: 10px; border-top: 1px solid var(--line); }
+@media (max-width: 560px) { .ws-qr { flex-direction: column; text-align: center; } .ws-pw { flex-wrap: wrap; } }
 </style>
 </head>
 <body>
@@ -732,6 +774,156 @@ code.wpw { font: 600 13px var(--mono); color: var(--ink); background: var(--inse
   <linearGradient id="gg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
 </defs></svg>
 
+<script>
+/* qr.js: a small QR code maker for the router panel (no internet needed, no library).
+   Byte mode, error correction level L, versions 1 to 5 (one block each): enough for a link of up to about 100
+   characters. The structure follows the QR standard (ISO/IEC 18004) as laid out in Nayuki's reference
+   implementation; checked module by module against the Python "qrcode" package for every mask.
+     qrMatrix(text[, mask]) -> {size, modules: [[bool]]}     qrSvg(text, px) -> '<svg ...>' */
+(function () {
+  var CAP = [0, 19, 34, 55, 80, 108];          // data codewords, level L, versions 1..5
+  var ECC = [0, 7, 10, 15, 20, 26];            // error correction codewords
+  var ALIGN = [0, 0, 18, 22, 26, 30];          // the one alignment centre of versions 2..5 (besides 6)
+
+  function utf8(s) { return Array.prototype.map.call(unescape(encodeURIComponent(s)), function (c) { return c.charCodeAt(0); }); }
+
+  // GF(256), x^8 + x^4 + x^3 + x^2 + 1
+  function gmul(x, y) {
+    var z = 0;
+    for (var i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; }
+    return z & 0xFF;
+  }
+  function rsDivisor(n) {
+    var r = []; for (var i = 0; i < n - 1; i++) r.push(0); r.push(1);
+    var root = 1;
+    for (var i = 0; i < n; i++) {
+      for (var j = 0; j < r.length; j++) { r[j] = gmul(r[j], root); if (j + 1 < r.length) r[j] ^= r[j + 1]; }
+      root = gmul(root, 0x02);
+    }
+    return r;
+  }
+  function rsRemainder(data, div) {
+    var r = div.map(function () { return 0; });
+    data.forEach(function (b) {
+      var f = b ^ r.shift(); r.push(0);
+      div.forEach(function (c, i) { r[i] ^= gmul(c, f); });
+    });
+    return r;
+  }
+
+  function encode(bytes) {
+    var v = 1; while (v <= 5 && bytes.length + 2 > CAP[v]) v++;
+    if (v > 5) throw new Error('Text too long for this QR code');
+    var bits = [];
+    function put(val, n) { for (var i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
+    put(4, 4); put(bytes.length, 8); bytes.forEach(function (b) { put(b, 8); });
+    var cap = CAP[v] * 8;
+    put(0, Math.min(4, cap - bits.length));
+    put(0, (8 - bits.length % 8) % 8);
+    for (var p = 0xEC; bits.length < cap; p ^= 0xEC ^ 0x11) put(p, 8);
+    var data = [];
+    for (var i = 0; i < bits.length; i += 8) { var b = 0; for (var j = 0; j < 8; j++) b = (b << 1) | bits[i + j]; data.push(b); }
+    return { version: v, codewords: data.concat(rsRemainder(data, rsDivisor(ECC[v]))) };
+  }
+
+  function build(codewords, version, mask) {
+    var size = version * 4 + 17, m = [], fn = [];
+    for (var y = 0; y < size; y++) { m.push([]); fn.push([]); for (var x = 0; x < size; x++) { m[y].push(false); fn[y].push(false); } }
+    function set(x, y, dark) { m[y][x] = dark; fn[y][x] = true; }
+    for (var i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    [[3, 3], [size - 4, 3], [3, size - 4]].forEach(function (c) {
+      for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) {
+        var d = Math.max(Math.abs(dx), Math.abs(dy)), xx = c[0] + dx, yy = c[1] + dy;
+        if (xx >= 0 && xx < size && yy >= 0 && yy < size) set(xx, yy, d !== 2 && d !== 4);
+      }
+    });
+    if (version >= 2) {
+      var a = ALIGN[version];
+      for (var dy = -2; dy <= 2; dy++) for (var dx = -2; dx <= 2; dx++) set(a + dx, a + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+    function formatBits(mk) {
+      var data = (1 << 3) | mk, rem = data;               // level L = 01
+      for (var i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      var b = ((data << 10) | rem) ^ 0x5412;
+      function bit(i) { return ((b >>> i) & 1) !== 0; }
+      for (var i = 0; i <= 5; i++) set(8, i, bit(i));
+      set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+      for (var i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+      for (var i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+      for (var i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+      set(8, size - 8, true);
+    }
+    formatBits(0);                                          // reserves the format areas
+    var k = 0, total = codewords.length * 8;
+    for (var right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (var vert = 0; vert < size; vert++) for (var j = 0; j < 2; j++) {
+        var x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+        if (!fn[y][x] && k < total) { m[y][x] = ((codewords[k >>> 3] >>> (7 - (k & 7))) & 1) !== 0; k++; }
+      }
+    }
+    for (var y = 0; y < size; y++) for (var x = 0; x < size; x++) {
+      var inv;
+      switch (mask) {
+        case 0: inv = (x + y) % 2 === 0; break;
+        case 1: inv = y % 2 === 0; break;
+        case 2: inv = x % 3 === 0; break;
+        case 3: inv = (x + y) % 3 === 0; break;
+        case 4: inv = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; break;
+        case 5: inv = x * y % 2 + x * y % 3 === 0; break;
+        case 6: inv = (x * y % 2 + x * y % 3) % 2 === 0; break;
+        default: inv = ((x + y) % 2 + x * y % 3) % 2 === 0;
+      }
+      if (!fn[y][x] && inv) m[y][x] = !m[y][x];
+    }
+    formatBits(mask);
+    return { size: size, modules: m };
+  }
+
+  // The standard's penalty (lower reads better): runs of 5+, 2x2 blocks, finder-like patterns, dark balance.
+  function penalty(q) {
+    var n = q.size, m = q.modules, s = 0, dark = 0;
+    function line(get) {
+      for (var a = 0; a < n; a++) {
+        var run = 1;
+        for (var b = 1; b <= n; b++) {
+          if (b < n && get(a, b) === get(a, b - 1)) run++;
+          else { if (run >= 5) s += run - 2; run = 1; }
+        }
+        for (var b = 0; b + 10 < n + 4; b++) {         // 1011101 with 4 light modules on one side (outside = light)
+          var pat = [1, 0, 1, 1, 1, 0, 1], ok1 = true, ok2 = true;
+          for (var t = 0; t < 7; t++) { var v = b + t < n ? get(a, b + t) : false; if (v !== !!pat[t]) { ok1 = false; ok2 = false; break; } }
+          if (!ok1) continue;
+          for (var t = 1; t <= 4; t++) { if (b - t >= 0 && get(a, b - t)) ok1 = false; if (b + 6 + t < n && get(a, b + 6 + t)) ok2 = false; }
+          if (ok1 || ok2) s += 40;
+        }
+      }
+    }
+    line(function (a, b) { return m[a][b]; });
+    line(function (a, b) { return m[b][a]; });
+    for (var y = 0; y < n - 1; y++) for (var x = 0; x < n - 1; x++) {
+      var c = m[y][x]; if (c === m[y][x + 1] && c === m[y + 1][x] && c === m[y + 1][x + 1]) s += 3;
+    }
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (m[y][x]) dark++;
+    s += Math.floor(Math.abs(dark * 20 - n * n * 10) / (n * n)) * 10;
+    return s;
+  }
+
+  window.qrMatrix = function (text, mask) {
+    var e = encode(utf8(String(text)));
+    if (mask !== undefined) return build(e.codewords, e.version, mask);
+    var best = null, bestS = Infinity;
+    for (var mk = 0; mk < 8; mk++) { var q = build(e.codewords, e.version, mk), sc = penalty(q); if (sc < bestS) { best = q; bestS = sc; } }
+    return best;
+  };
+  window.qrSvg = function (text, px) {
+    var q = window.qrMatrix(text), n = q.size + 8, d = '';
+    for (var y = 0; y < q.size; y++) for (var x = 0; x < q.size; x++) if (q.modules[y][x]) d += 'M' + (x + 4) + ' ' + (y + 4) + 'h1v1h-1z';
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + n + ' ' + n + '" width="' + (px || 220) + '" height="' + (px || 220) +
+      '" shape-rendering="crispEdges" role="img" aria-label="QR code"><rect width="' + n + '" height="' + n + '" fill="#fff"/><path d="' + d + '" fill="#000"/></svg>';
+  };
+})();
+</script>
 <script>
 (function () {
 'use strict';
@@ -1144,6 +1336,50 @@ function loadPlaceDevs(r) {
   }).catch(function () {});
 }
 
+// Scroll to what a place button opened, once it is on the page (the router's card is drawn a moment later).
+function placeScrollTo(sel) {
+  var n = 0;
+  (function tick() {
+    var el = document.querySelector(sel);
+    if (el && el.offsetParent) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    if (++n < 20) setTimeout(tick, 150);
+  })();
+}
+
+// Update all: every router of the place that can be changed from here gets the newest software of its own update
+// source (routerNewest), one after another; routers already up to date, offline or view-only are left alone.
+function placeUpdateAll(mem, btn) {
+  var todo = mem.filter(function (r) { return r.reachable && r.access !== 'view'; });
+  var skipped = mem.length - todo.length;
+  if (!todo.length) { toast('No router here can be updated right now (offline, or shared with you to view only).', true); return; }
+  askConfirm({ title: 'Update all routers?', ok: 'Update all',
+    html: 'Each router that has newer software gets it now. Their settings are kept and the internet stays on while they update.' +
+      (skipped ? ' ' + skipped + ' router' + (skipped === 1 ? ' is' : 's are') + ' offline or view-only and will be skipped.' : '') }).then(function (yes) {
+    if (!yes) return;
+    btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Updating…';
+    var started = 0, current = 0, failed = [];
+    var next = function (i) {
+      if (i >= todo.length) {
+        btn.disabled = false; btn.innerHTML = ic('zap', 'sm') + 'Update all';
+        toast(started ? started + ' router' + (started === 1 ? ' is' : 's are') + ' updating' + (current ? '; ' + current + ' already up to date' : '') + (failed.length ? '. Not started: ' + failed.join(', ') : '') + '.'
+          : (failed.length ? 'Could not start: ' + failed.join(', ') : 'Every router is already up to date.'), !!failed.length && !started);
+        return;
+      }
+      var r = todo[i], base = 'api.php/r/' + r.id;
+      Promise.all([call(base + '/software'), routerNewest(r.id)]).then(function (a) {
+        var f = a[0], nw = a[1];
+        if (f.state === 'running') { started++; return; }
+        if (!nw || !nw.version || nw.version === f.current) { current++; return; }
+        return call(base + '/software/upgrade', 'POST', { version: nw.version, sha256: nw.sha256 }).then(function () {
+          started++;
+          X[r.id] = X[r.id] || {}; X[r.id].fw = Object.assign({}, f, { state: 'running', message: 'Starting.' }); paintFw(r.id); watchFw(r.id);
+        });
+      }).catch(function (e) { failed.push(r.name + ' (' + e.message + ')'); }).then(function () { next(i + 1); });
+    };
+    next(0);
+  });
+}
+
 function renderPlace(all) {
   var box = $('#place');
   var sel = all.filter(function (r) { return r.id === selId; })[0] || all[0];
@@ -1188,13 +1424,16 @@ function renderPlace(all) {
   var down = mem.filter(function (r) { return !routerUp(r); }).map(function (r) { return r.name; });
 
   // Internet -> main router -> each following router
-  var chain = '<div class="pl-node"><div class="ni">' + ic('globe') + '</div><div><b>Internet</b><span>' +
-      esc(ms.active_isp || (routerUp(main) ? 'Connected' : 'No line up')) + (ms.public_ip ? ' · ' + esc(ms.public_ip) : '') + '</span></div></div>';
+  // Every box is a button: a router opens that router; Internet opens the main router at its internet lines.
+  var chain = '<button type="button" class="pl-node pl-go" data-ptab="r' + main.id + '" data-pgo="lines" title="Internet lines of ' + esc(main.name) + '">' +
+      '<span class="ni">' + ic('globe') + '</span><span class="nt"><b>Internet</b><span>' +
+      esc(ms.active_isp || (routerUp(main) ? 'Connected' : 'No line up')) + (ms.public_ip ? ' · ' + esc(ms.public_ip) : '') + '</span></span></button>';
   mem.forEach(function (r) {
     chain += '<div class="pl-link' + (routerUp(r) ? '' : ' off') + '">' + ic('arrow') + '</div>' +
-      '<div class="pl-node' + (r.role === 'main' ? ' main' : '') + '"><div class="ni">' + ic('router') + '</div><div><b>' + esc(r.name) + '</b><span>' +
+      '<button type="button" class="pl-node pl-go' + (r.role === 'main' ? ' main' : '') + (placeTab === 'r' + r.id ? ' on' : '') + '" data-ptab="r' + r.id + '" title="Open ' + esc(r.name) + '">' +
+      '<span class="ni">' + ic('router') + '</span><span class="nt"><b>' + esc(r.name) + '</b><span>' +
       (r.role === 'main' ? 'Main router · decides' : 'Follows ' + esc(main.name)) + '</span><span>' +
-      (routerUp(r) ? (per[r.id] || 0) + ' device' + ((per[r.id] || 0) === 1 ? '' : 's') : (r.reachable ? 'No internet' : 'Offline')) + '</span></div></div>';
+      (routerUp(r) ? (per[r.id] || 0) + ' device' + ((per[r.id] || 0) === 1 ? '' : 's') : (r.reachable ? 'No internet' : 'Offline')) + '</span></span></button>';
   });
 
   var rows = mem.map(function (r) {
@@ -1205,14 +1444,12 @@ function renderPlace(all) {
       '<button class="btn ghost sm" data-pl-out="' + r.id + '" title="Take it out of ' + esc(name) + '">' + ic('x', 'sm') + 'Remove</button></div>';
   }).join('');
 
-  // the tabs say plainly what is shared and what each router keeps for itself
-  var tabs = '<div class="ptabs" role="tablist">' +
-    '<button class="ptab' + (placeTab === 'people' ? ' on' : '') + '" data-ptab="people">' + ic('users', 'sm') + 'People &amp; devices <small>' + devs.length + '</small></button>' +
-    '<button class="ptab' + (placeTab === 'rules' ? ' on' : '') + '" data-ptab="rules">' + ic('ban', 'sm') + 'Rules for everyone</button>' +
-    mem.map(function (r) {
-      return '<button class="ptab' + (placeTab === 'r' + r.id ? ' on' : '') + '" data-ptab="r' + r.id + '">' + ic('router', 'sm') + esc(r.name) +
-        '<span class="kind own">own</span></button>';
-    }).join('') + '</div>';
+  // what the whole place shares (people, rules) and Update all: buttons at the top; each router is opened from its box
+  var tabs = '<div class="pl-bar">' +
+    '<button class="btn sm' + (placeTab === 'people' ? ' sel' : '') + '" data-ptab="people">' + ic('users', 'sm') + 'People &amp; devices <small>' + devs.length + '</small></button>' +
+    '<button class="btn sm' + (placeTab === 'rules' ? ' sel' : '') + '" data-ptab="rules">' + ic('ban', 'sm') + 'Rules for everyone</button>' +
+    (plView ? '' : '<button class="btn sm" data-pl-upall title="Bring every router in ' + esc(name) + ' to the newest software">' + ic('zap', 'sm') + 'Update all</button>') +
+    '</div>';
 
   box.innerHTML = '<div class="glass place">' +
     '<div class="pl-head"><div class="f-ico">' + ic('building') + '</div><div style="flex:1;min-width:0"><h2 data-pl-name>' + esc(name) + '</h2>' +
@@ -1222,12 +1459,12 @@ function renderPlace(all) {
                '<button class="btn sm" data-pl-manage>' + ic('sliders', 'sm') + (placeManage ? 'Done' : 'Manage routers') + '</button>' +
                '<button class="icon-btn" data-pl-rename title="Rename this place">' + ic('pencil', 'sm') + '</button>'
              : '<span class="pill mid" title="Its owner decides who has access">' + ic('users', 'sm') + ' Shared with you · ' + (plView ? 'can view' : 'can manage') + '</span>') + '</div>' +
+    tabs +
     '<div class="pl-chain">' + chain + '</div>' +
     (placeManage && plOwn ?'<div class="pl-sec pl-manage"><div class="pl-st">' + ic('router', 'sm') + 'Routers in ' + esc(name) + '</div>' + rows +
       '<div class="pl-add">' + (others.length ? '<select data-pl-pick>' + others.map(function (r) { return '<option value="' + r.id + '">' + esc(r.name) + (r.location ? ' (now in ' + esc(r.location) + ')' : '') + '</option>'; }).join('') + '</select>' +
         '<button class="btn sm" data-pl-add>' + ic('arrow', 'sm') + 'Add to ' + esc(name) + '</button>' : '') +
         '<button class="btn primary sm" data-pl-new>' + ic('router', 'sm') + 'Connect a new router</button></div></div>' : '') +
-    tabs +
     '</div>';
 
   var branchOf = function (exceptId, extra) { return mem.filter(function (r) { return r.id !== exceptId && r.id !== main.id; }).map(function (r) { return r.id; }).concat(extra || []); };
@@ -1266,12 +1503,17 @@ function renderPlace(all) {
   var mgB = box.querySelector('[data-pl-manage]'); if (mgB) mgB.onclick = function () { placeManage = !placeManage; placeKey = ''; renderPlace(lastList || []); };
   $$('[data-ptab]', box).forEach(function (b) {
     b.onclick = function () {
-      placeTab = b.getAttribute('data-ptab');
-      try { localStorage.setItem('bt-ptab', placeTab); } catch (e) {}
-      placeKey = ''; lastKey = ''; firstPaint = true;
-      renderPlace(lastList || []); render(lastList, lastNow); load();
+      var to = b.getAttribute('data-ptab'), go = b.getAttribute('data-pgo');
+      if (to !== placeTab) {
+        placeTab = to;
+        try { localStorage.setItem('bt-ptab', placeTab); } catch (e) {}
+        placeKey = ''; lastKey = ''; firstPaint = true;
+        renderPlace(lastList || []); render(lastList, lastNow); load();
+      }
+      placeScrollTo(go === 'lines' ? '[data-sec-lines="' + to.slice(1) + '"]' : '#routers');
     };
   });
+  var upAll = box.querySelector('[data-pl-upall]'); if (upAll) upAll.onclick = function () { placeUpdateAll(mem, upAll); };
   var rnB = box.querySelector('[data-pl-rename]'); if (rnB) rnB.onclick = function () {
     var h = box.querySelector('[data-pl-name]');
     h.outerHTML = '<div class="pl-add" style="margin:0"><input type="text" maxlength="60" data-pl-nm value="' + esc(name) + '"><button class="btn primary sm" data-pl-nmsave>Save</button></div>';
@@ -1620,7 +1862,7 @@ function card(r, now, animate, inPlace) {
     '</div>' +
 
     '<div class="glass lines">' +
-      '<div class="sec-h"><h3>' + ic('plug') + 'Internet lines <small>' + wans.length + '</small></h3>' +
+      '<div class="sec-h" data-sec-lines="' + r.id + '"><h3>' + ic('plug') + 'Internet lines <small>' + wans.length + '</small></h3>' +
         (wans.length <= 1 ? '' :
         '<div class="seg" role="group" aria-label="How lines are used">' +
           '<button data-mode="failover"' + (s.mwan_mode !== 'balance' ? ' class="on"' : '') + dis + '>' + ic('arrow', 'sm') + 'One at a time</button>' +
@@ -2271,10 +2513,22 @@ function hBars(rows) {
 
 var TESTING = {};   // lines being tested right now, "routerId:iface"
 
-/* ---- Wi-Fi names and passwords on the main page ---- */
+/* ---- Wi-Fi on the main page ----
+   A router with /wifi/simple (router software from Dec 2026): one Wi-Fi with one name and password on both bands,
+   changed right here. 5 GHz always stays on while the Wi-Fi is on; 2.4 GHz has its own switch; the main switch turns
+   both off and, turned on again, brings them back as they were (the router remembers). A QR code lets a phone join by
+   pointing its camera at the screen. Older routers: the list of their networks, changed in their control panel.
+   A router in a mesh also shows its mesh (/wifi/mesh) below. */
 var WIFI = {};
+function wifiAccess(id) { var r = (lastList || []).filter(function (x) { return x.id === id; })[0]; return r ? (r.access || 'owner') : 'owner'; }
+function wifiQrText(ssid, key, open) {
+  var e = function (t) { return String(t || '').replace(/([\\;,:"])/g, '\\$1'); };
+  return 'WIFI:T:' + (open ? 'nopass' : 'WPA') + ';S:' + e(ssid) + ';' + (open ? '' : 'P:' + e(key) + ';') + ';';
+}
 function wifiHtml(id) {
-  var w = WIFI[id], head = '<div class="sec-h"><h3>' + ic('wifi') + 'Wi-Fi</h3>' +
+  var w = WIFI[id];
+  if (w && w.simple) return wifiSimpleHtml(id) + meshHtml(id);
+  var head = '<div class="sec-h"><h3>' + ic('wifi') + 'Wi-Fi</h3>' +
     '<a class="btn sm" style="margin-left:auto" data-wifi-edit="' + id + '">Change</a></div>';
   if (!w) return head + '<div class="q-row muted">Loading&hellip;</div>';
   if (w.error) return head + '<div class="q-row muted">' + esc(w.error) + '</div>';
@@ -2291,26 +2545,134 @@ function wifiHtml(id) {
   }).join('');
   return head + (rows || '<div class="q-row muted">No Wi-Fi networks are set up on this router.</div>') +
     (w.networks.length && !on.length ? '<div class="q-note">This router\'s own Wi-Fi is switched off. Your devices connect through other access points ' +
-      '(for example Google Wifi), whose name and password are kept in their own app.</div>' : '');
+      '(for example Google Wifi), whose name and password are kept in their own app.</div>' : '') + meshHtml(id);
 }
+function wifiSimpleHtml(id) {
+  var w = WIFI[id], j = w.simple, busy = !!w.busy, view = wifiAccess(id) === 'view';
+  var band = function (b) { return (j.bands || []).filter(function (x) { return x.band === b; })[0] || { present: false, on: false }; };
+  var b5 = band('5g'), b2 = band('2g');
+  var dis = (busy || view) ? ' disabled' : '';
+  var open = !j.encryption || j.encryption === 'none' || j.encryption === 'owe';
+  var head = '<div class="sec-h"><h3>' + ic('wifi') + 'Wi-Fi</h3>' +
+    (b5.present || b2.present ? '<label class="auto ws-main" title="' + (j.on ? 'Turn the Wi-Fi off (both bands)' : 'Turn the Wi-Fi on again, as it was') + '">' +
+      '<input type="checkbox" data-ws-on' + (j.on ? ' checked' : '') + dis + '><span class="t"></span><span>' + (busy ? 'Saving…' : j.on ? 'On' : 'Off') + '</span></label>' : '') + '</div>';
+  if (!b5.present && !b2.present) {
+    return head + '<div class="q-row muted">This router has no Wi-Fi of its own on the home network. Devices connect by cable, or through other access points (for example Google Wifi), whose name and password are kept in their own app.</div>';
+  }
+  if (!j.on) {
+    return head + '<div class="ws-off">' + ic('wifi') + '<div><b>The Wi-Fi is off.</b><span>Devices can still use a cable. Turn it on and it comes back as it was' +
+      (b5.present && b2.present ? ' (5 GHz' + (j.b24_saved ? ' and 2.4 GHz' : ' only') + ')' : '') + '.</span></div></div>';
+  }
+  var bandRow = function (label, b, sub, sw) {
+    return '<div class="ws-band"><div><b>' + label + '</b><span>' + sub + '</span></div>' + sw + '</div>';
+  };
+  var keepTag = '<span class="tag ok">Always on</span>';
+  var bands = (b5.present ? bandRow('5 GHz', b5, 'Fast, shorter range. Stays on while the Wi-Fi is on.', keepTag) : '') +
+    (b2.present ? bandRow('2.4 GHz', b2, b5.present ? 'Slower, reaches further and through walls. Some older phones, printers and smart plugs need it.' : 'This router\'s only band.',
+      b5.present ? '<label class="auto"><input type="checkbox" data-ws-b24' + (b2.on ? ' checked' : '') + dis + '><span class="t"></span><span>' + (b2.on ? 'On' : 'Off') + '</span></label>' : keepTag) : '');
+  var qrBox = '';
+  if (w.qr) {
+    var svg = '';
+    try { svg = window.qrSvg ? qrSvg(wifiQrText(j.ssid, j.key, open), 200) : ''; } catch (e) { svg = ''; }
+    qrBox = '<div class="ws-qr">' + (svg ? '<div class="ws-qr-img">' + svg + '</div><div><b>Scan to join ' + esc(j.ssid) + '</b><span>Point a phone camera at the code and tap the Wi-Fi notice. Works on iPhone and Android.</span></div>'
+      : '<div><b>No QR code for this one</b><span>The name and password together are too long for the code. Type them in instead.</span></div>') + '</div>';
+  }
+  return head +
+    '<div class="ws-form">' +
+      '<label class="ws-f"><span>Name</span><input type="text" maxlength="32" data-ws-ssid value="' + esc(j.ssid) + '"' + dis + ' autocomplete="off" spellcheck="false"></label>' +
+      '<label class="ws-f"><span>Password</span><span class="ws-pw"><input type="password" minlength="8" maxlength="63" data-ws-key value="' + esc(j.key) + '"' + dis + ' autocomplete="new-password" spellcheck="false"' + (open ? ' placeholder="No password: open network"' : '') + '>' +
+        '<button class="btn sm" type="button" data-ws-show>Show</button><button class="btn sm" type="button" data-ws-copy>Copy</button></span></label>' +
+      '<div class="ws-acts">' + (view ? '<span class="muted">Shared with you to view only.</span>' :
+        '<button class="btn primary sm" data-ws-save disabled>' + ic('check', 'sm') + 'Save name and password</button>') +
+        '<button class="btn sm" data-ws-qr>' + ic('phone', 'sm') + (w.qr ? 'Hide QR code' : 'QR code to join') + '</button></div>' +
+      '<p class="ws-note">One name and password for both bands: phones pick the better one by themselves. Saving restarts the Wi-Fi for a few seconds and every device joins again with the new password.</p>' +
+    '</div>' + qrBox +
+    '<div class="ws-bands">' + bands + '</div>';
+}
+function meshHtml(id) {
+  var m = (WIFI[id] || {}).mesh;
+  if (!m || !m.enabled) return '';
+  var n = +m.peers || 0;
+  return '<div class="ws-mesh"><div class="sec-h"><h3>' + ic('activity') + 'Mesh</h3>' +
+      (n ? '<span class="tag ok">' + n + ' linked</span>' : '<span class="tag bad">No other mesh router heard</span>') + '</div>' +
+    '<div class="ws-band"><div><b>Mesh network</b><span>' + esc(m.id || '') + '</span></div></div>' +
+    '<div class="ws-band"><div><b>Linked routers</b><span>' + (n ? n + ' other router' + (n === 1 ? '' : 's') + ' heard right now over the mesh' : 'None heard right now: check that the others are on and within reach') + '</span></div></div>' +
+    '<div class="ws-band"><div><b>Channel</b><span>' + esc(m.channel || 'auto') + (m.has_5g ? ' (5 GHz)' : '') + ': every router in the mesh must use the same one</span></div></div>' +
+    '<div class="ws-band"><div><b>Roaming</b><span>' + (m.roaming ? 'On: phones move between the routers without dropping' : 'Off') + '</span></div></div>' +
+    '<p class="ws-note">The mesh is set up in this router\'s control panel (Mode 3 for the other routers).</p></div>';
+}
+function paintWifi(id) { var el = $('[data-wifi="' + id + '"]'); if (el) { el.innerHTML = wifiHtml(id); wireWifi(el, id); } }
 function loadWifi(id) {
-  return call('api.php/r/' + id + '/wifi/keys').then(function (j) { WIFI[id] = { networks: j.networks || [] }; })
-    .catch(function (e) { if (!WIFI[id]) WIFI[id] = { error: e.message === 'Signed out' ? '' : 'Could not read the Wi-Fi settings (router offline?).' }; })
-    .then(function () { var el = $('[data-wifi="' + id + '"]'); if (el) { el.innerHTML = wifiHtml(id); wireWifi(el, id); } });
+  var base = 'api.php/r/' + id;
+  return call(base + '/wifi/simple').then(function (j) {
+    var prev = WIFI[id] || {};
+    WIFI[id] = { simple: j, mesh: prev.mesh, qr: prev.qr, t: prev.t };
+  }, function (e) {
+    if (e.message === 'Signed out') { if (!WIFI[id]) WIFI[id] = { error: '' }; return; }
+    // a router from before /wifi/simple: its list of networks, changed in its control panel
+    return call(base + '/wifi/keys').then(function (j) { var prev = WIFI[id] || {}; WIFI[id] = { networks: j.networks || [], mesh: prev.mesh, t: prev.t }; });
+  }).then(function () {
+    if (!WIFI[id] || WIFI[id].error !== undefined) return;
+    return call(base + '/wifi/mesh').then(function (m) { WIFI[id].mesh = m; }, function () { WIFI[id].mesh = null; });
+  }).catch(function (e) { if (!WIFI[id]) WIFI[id] = { error: e.message === 'Signed out' ? '' : 'Could not read the Wi-Fi settings (router offline?).' }; })
+    .then(function () { paintWifi(id); });
+}
+function wifiSend(id, body, okMsg) {
+  var w = WIFI[id]; w.busy = true; paintWifi(id);
+  return call('api.php/r/' + id + '/wifi/simple', 'POST', body).then(function (j) {
+    toast(okMsg || j.message || 'Saved.');
+    // the router restarts its Wi-Fi a second later; read back what it now has
+    setTimeout(function () { w.busy = false; loadWifi(id); }, 2500);
+  }).catch(function (e) { w.busy = false; toast(e.message, true); paintWifi(id); });
 }
 function wireWifi(el, id) {
-  var key = function (k) { var p = k.split('|'); return ((WIFI[p[0]] || {}).networks || [])[+p[1]] || {}; };
+  var w = WIFI[id] || {};
+  if (w.simple) {
+    var j = w.simple, ssid = $('[data-ws-ssid]', el), key = $('[data-ws-key]', el), save = $('[data-ws-save]', el);
+    var check = function () { if (save) save.disabled = !!w.busy || (ssid.value === j.ssid && key.value === j.key); };
+    if (ssid) { ssid.oninput = check; key.oninput = check; }
+    var sh = $('[data-ws-show]', el); if (sh) sh.onclick = function () { var hid = key.type === 'password'; key.type = hid ? 'text' : 'password'; sh.textContent = hid ? 'Hide' : 'Show'; };
+    var cp = $('[data-ws-copy]', el); if (cp) cp.onclick = function () {
+      (navigator.clipboard ? navigator.clipboard.writeText(key.value) : Promise.reject()).then(function () { toast('Password copied'); }).catch(function () {});
+    };
+    if (save) save.onclick = function () {
+      var body = {}, nm = ssid.value.trim(), pw = key.value;
+      if (!nm) { toast('Give the Wi-Fi a name.', true); return; }
+      if (pw && (pw.length < 8 || pw.length > 63)) { toast('The password needs 8 to 63 characters.', true); return; }
+      if (nm !== j.ssid) body.ssid = nm;
+      if (pw !== j.key && pw) body.key = pw;
+      if (!body.ssid && !body.key) return;
+      askConfirm({ title: 'Change the Wi-Fi?', ok: 'Save',
+        html: 'Every device on this Wi-Fi drops off for a few seconds' + (body.key ? ' and needs the new password to join again (phones that knew the old one ask for it)' : '') + '.' }).then(function (yes) {
+        if (yes) wifiSend(id, body, 'Wi-Fi saved. It restarts for a few seconds.');
+      });
+    };
+    var qb = $('[data-ws-qr]', el); if (qb) qb.onclick = function () { w.qr = !w.qr; paintWifi(id); };
+    var on = $('[data-ws-on]', el); if (on) on.onchange = function () {
+      if (on.checked) { wifiSend(id, { on: 1 }, 'Wi-Fi on. It is back in a few seconds.'); return; }
+      on.checked = true;
+      askConfirm({ title: 'Turn the Wi-Fi off?', ok: 'Turn off',
+        html: 'Both bands go off and every Wi-Fi device loses the internet until it is turned on again. Devices on a cable keep working, and so does this website.' }).then(function (yes) {
+        if (yes) wifiSend(id, { on: 0 }, 'Wi-Fi off.');
+      });
+    };
+    var b24 = $('[data-ws-b24]', el); if (b24) b24.onchange = function () {
+      wifiSend(id, { b24: b24.checked ? 1 : 0 }, b24.checked ? '2.4 GHz on.' : '2.4 GHz off. 5 GHz stays on.');
+    };
+    return;
+  }
+  var key2 = function (k) { var p = k.split('|'); return ((WIFI[p[0]] || {}).networks || [])[+p[1]] || {}; };
   $$('[data-wshow]', el).forEach(function (b) {
     b.onclick = function () {
       var k = b.getAttribute('data-wshow'), c = el.querySelector('[data-wpw="' + k + '"]');
       var shown = b.textContent === 'Hide';
-      c.textContent = shown ? '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' : (key(k).key || '');
+      c.textContent = shown ? '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' : (key2(k).key || '');
       b.textContent = shown ? 'Show' : 'Hide';
     };
   });
   $$('[data-wcopy]', el).forEach(function (b) {
     b.onclick = function () {
-      var t = key(b.getAttribute('data-wcopy')).key || '';
+      var t = key2(b.getAttribute('data-wcopy')).key || '';
       (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast('Password copied'); }).catch(function () {});
     };
   });
@@ -2819,6 +3181,15 @@ function loadNewest(force) {
     .then(function (j) { if (j && j.version && /^[0-9a-f]{64}$/.test(j.sha256 || '')) newest = j; Object.keys(X).forEach(paintFw); return newest; })
     .catch(function () { return newest; });
 }
+// The version and checksum to hand a router: from the place the router itself downloads from (its /software/check),
+// so the checksum always belongs to the file it will get. This website's own copy (fw/version.json) can lag behind or
+// run ahead of that place, which failed upgrades with "did not match its checksum" (Dec 1 2026). Old routers: the copy.
+function routerNewest(id) {
+  return call('api.php/r/' + id + '/software/check').then(function (c) {
+    if (c && c.latest && /^[0-9a-f]{64}$/.test(c.sha256 || '')) return { version: c.latest, sha256: c.sha256, notes: c.notes || '' };
+    return loadNewest();
+  }).catch(function () { return loadNewest(); });
+}
 var fwTimer = {};
 function watchFw(id) {
   if (fwTimer[id]) return;
@@ -2857,7 +3228,10 @@ function paintFw(id) {
   var up = $('[data-fwup]', el), ck = $('[data-fwcheck]', el);
   if (up) up.onclick = function () {
     up.disabled = true;
-    call(base + '/software/upgrade', 'POST', { version: newest.version, sha256: newest.sha256 }).then(function (j) {
+    routerNewest(id).then(function (nw) {
+      if (!nw) throw new Error('Could not find the newest version. Try again in a minute.');
+      return call(base + '/software/upgrade', 'POST', { version: nw.version, sha256: nw.sha256 });
+    }).then(function (j) {
       toast(j.message || 'Upgrade started');
       X[id].fw = Object.assign({}, f, { state: 'running', message: 'Starting.' }); paintFw(id); watchFw(id);
     }).catch(function (e) { toast(e.message, true); up.disabled = false; });

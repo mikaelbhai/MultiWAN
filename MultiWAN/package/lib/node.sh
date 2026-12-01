@@ -108,7 +108,16 @@ node_mesh_root() {         # <on 1|0> <mesh id> <mesh password> <channel>
 
 node_mesh_get() {
     local s r; s=$(node_ap_ifaces | head -n1); r=$(node_radio_of_band 5g)
-    json_ok "$(jbool enabled "$([ "$(uci -q get mwadmin.mesh.enabled)" = 1 ] && [ -n "$(uci -q get wireless.mwmesh)" ] && echo 1 || echo 0)"),$(jstr id "$(uci -q get wireless.mwmesh.mesh_id)"),$(jstr key "$(uci -q get wireless.mwmesh.key)"),$(jstr channel "$(uci -q get wireless.${r:-x}.channel)"),$(jstr ssid "$(uci -q get wireless.$s.ssid)"),$(jbool roaming "$([ "$(uci -q get wireless.$s.ieee80211r)" = 1 ] && echo 1 || echo 0)"),$(jbool has_5g "$([ -n "$r" ] && echo 1 || echo 0)"),$(jbool mesh_software "$(node_has_mesh && echo 1 || echo 0)")"
+    json_ok "$(jbool enabled "$([ "$(uci -q get mwadmin.mesh.enabled)" = 1 ] && [ -n "$(uci -q get wireless.mwmesh)" ] && echo 1 || echo 0)"),$(jstr id "$(uci -q get wireless.mwmesh.mesh_id)"),$(jstr key "$(uci -q get wireless.mwmesh.key)"),$(jstr channel "$(uci -q get wireless.${r:-x}.channel)"),$(jstr ssid "$(uci -q get wireless.$s.ssid)"),$(jbool roaming "$([ "$(uci -q get wireless.$s.ieee80211r)" = 1 ] && echo 1 || echo 0)"),$(jbool has_5g "$([ -n "$r" ] && echo 1 || echo 0)"),$(jbool mesh_software "$(node_has_mesh && echo 1 || echo 0)"),$(jnum peers "$(node_mesh_peers)")"
+}
+
+# how many other mesh points this router hears now (every mesh interface)
+node_mesh_peers() {
+    local i n=0
+    for i in $(iw dev 2>/dev/null | awk '/Interface/ { i = $2 } /type mesh point/ { print i }'); do
+        n=$((n + $(iw dev "$i" station dump 2>/dev/null | grep -c "^Station")))
+    done
+    echo "$n"
 }
 
 # ---- repeater ------------------------------------------------------------------------------------------------------------

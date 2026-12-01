@@ -69,6 +69,8 @@ mwan3_mode() {
 . /usr/lib/mwadmin/drive.sh
 # Join a website with a one-time key (/connect).
 . /usr/lib/mwadmin/connect.sh
+# The Wi-Fi as one network: shared name and password, 5 GHz always on, 2.4 GHz switch, main switch (/wifi/simple).
+. /usr/lib/mwadmin/wifisimple.sh
 # What this router can do, for a website to match itself to (/capabilities).
 . /usr/lib/mwadmin/caps.sh
 # Mode 3 (node: cable, mesh, repeater), the Wi-Fi scan and the mesh for nodes (/mode/node, /wifi/scan, /wifi/mesh).
@@ -2897,6 +2899,8 @@ api_dispatch() {
         /wifi:GET)                api_wifi_get ;;
         /wifi:POST)               api_wifi_set ;;
         /wifi/radio:POST)         api_wifi_radio_set ;;
+        /wifi/simple:GET)         api_wifi_simple_get ;;
+        /wifi/simple:POST)        api_wifi_simple_set ;;
 
         /firewall:GET)            api_fw_get ;;
         /firewall/forward/add:POST) api_fw_forward_add ;;

@@ -125,7 +125,8 @@ iface_gateway() {
 # then measured and named the wrong provider. "mwan3 use" pins it.
 PD_IFACE=""
 pd_on() {
-    if [ -n "$PD_IFACE" ] && command -v mwan3 >/dev/null 2>&1 && [ -n "$(uci -q get mwan3.$PD_IFACE)" ]; then
+    # mwan3 switched off (Router 2 and the other one-line modes): nothing to steer, the line is the only way out
+    if [ -n "$PD_IFACE" ] && command -v mwan3 >/dev/null 2>&1 && [ -n "$(uci -q get mwan3.$PD_IFACE)" ] && /etc/init.d/mwan3 enabled 2>/dev/null; then
         mwan3 use "$PD_IFACE" "$@" 2>/dev/null | sed "/^Running '.*' with DEVICE=/d"
     else
         "$@"
@@ -345,8 +346,54 @@ get_port_result() {
     fi
 }
 
+# Provider and public IP on their own, without a speed test (one small request). Saved as the raw lookup next to the
+# test result: tmpfs every time, flash only when it changed. site.sh reads these first (site_portval).
+isp_lookup() {
+    local iface="$1" addr resp f
+    PD_IFACE="$iface"
+    addr=$(iface_addr "$iface"); [ -n "$addr" ] || return 1
+    resp=$(pd_on curl --interface "$addr" --max-time 8 --silent "$ISP_LOOKUP_URL" 2>/dev/null)
+    case "$resp" in *'"status":"success"'*) ;; *) return 1 ;; esac
+    mkdir -p "$MW_RUN/ports" "$MW_STATE/portdata"
+    printf '%s' "$resp" > "$MW_RUN/ports/$iface.ipinfo"
+    date +%s > "$MW_RUN/ports/$iface.ipinfo.at"
+    f="$MW_STATE/portdata/$iface.ipinfo"
+    [ "$(cat "$f" 2>/dev/null)" = "$resp" ] || printf '%s' "$resp" > "$f"
+    return 0
+}
+
+# Every 5 minutes (events.sh). The test at plug-in runs once; if the internet was not really there at that moment
+# (a fresh install, a boot while the upstream router is still starting, a lossy minute) the router used to show no
+# provider, no public IP and no speed until the next plug-in or reboot. Now, for every line that has an address:
+#   * provider / public IP: looked up until it works, then once an hour (a changed public IP shows within the hour)
+#   * speed: a line with no completed speed test is tested again, at most every 30 minutes and 3 times per start
+refresh_lines() {
+    local i now at f n
+    now=$(date +%s)
+    for i in wan1 wan2 wan3; do
+        [ -n "$(uci -q get network.$i)" ] || continue
+        [ "$(uci -q get network.$i.disabled)" = "1" ] && continue
+        [ -n "$(iface_addr "$i")" ] || continue
+        at=$(cat "$MW_RUN/ports/$i.ipinfo.at" 2>/dev/null); case "$at" in ''|*[!0-9]*) at=0 ;; esac
+        if [ $((now - at)) -ge 3600 ] || [ $((now - at)) -lt 0 ]; then
+            isp_lookup "$i" || log "provider lookup on $i failed; trying again in 5 minutes"
+        fi
+        f="$MW_RUN/ports/$i.json"; [ -f "$f" ] || f="$MW_STATE/portdata/$i.json"
+        if [ -z "$(jsonfilter -i "$f" -e '@.down_mbps' 2>/dev/null)" ]; then          # (a test already running refuses itself)
+            n=$(cat "$MW_RUN/ports/$i.retests" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
+            at=$(cat "$MW_RUN/ports/$i.retest.at" 2>/dev/null); case "$at" in ''|*[!0-9]*) at=0 ;; esac
+            if [ "$n" -lt 3 ] && [ $((now - at)) -ge 1800 ]; then
+                echo $((n + 1)) > "$MW_RUN/ports/$i.retests"; echo "$now" > "$MW_RUN/ports/$i.retest.at"
+                log "$i has no completed speed test yet; testing again ($((n + 1)) of 3)"
+                ( run_port_test "$i" >/dev/null 2>&1 ) &
+            fi
+        fi
+    done
+}
+
 case "$1" in
     test)    run_port_test "$2" ;;
+    refresh) refresh_lines ;;
     result)  get_port_result "$2" ;;
     link)    port_link_json "$2" ;;
     counters) iface_counters_json "$2" ;;

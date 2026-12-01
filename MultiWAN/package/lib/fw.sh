@@ -30,11 +30,26 @@ fw_run() {       # <version> <sha256>
     lock_acquire fw || exit 0
     fw_state running "Downloading version $want."
     rm -rf "$FW_DIR/new" "$FW_DIR/fw.tar.gz"
-    # -k: the file is trusted by its checksum, not by the web server's certificate
-    if ! curl -kfsS -m 120 -o "$FW_DIR/fw.tar.gz" "$(fw_base)/baytaar-fw.tar.gz" 2>/dev/null; then
+    # -k: the file is trusted by its checksum, not by the web server's certificate.
+    # ?v=: past any cache on the way (version.json is fetched fresh, so a cached older package never matches its
+    # checksum: "did not match its checksum" on a new router, Dec 1 2026). A slow or cut download is tried a second time.
+    local try=0
+    while :; do
+        try=$((try + 1))
+        rm -f "$FW_DIR/fw.tar.gz"
+        if curl -kfsS -m 300 -o "$FW_DIR/fw.tar.gz" "$(fw_base)/baytaar-fw.tar.gz?v=$want&t=$(date +%s)" 2>/dev/null; then
+            got=$(sha256sum "$FW_DIR/fw.tar.gz" | cut -d' ' -f1)
+            [ "$got" = "$sum" ] && break
+        else
+            got=""
+        fi
+        [ $try -ge 2 ] && break
+        fw_state running "Downloading version $want again (the first download was incomplete)."
+        sleep 5
+    done
+    if [ -z "$got" ]; then
         fw_state failed "The download failed. Nothing was changed."; lock_release fw; exit 1
     fi
-    got=$(sha256sum "$FW_DIR/fw.tar.gz" | cut -d' ' -f1)
     if [ "$got" != "$sum" ]; then
         rm -f "$FW_DIR/fw.tar.gz"
         fw_state failed "The download did not match its checksum. Nothing was changed."; lock_release fw; exit 1
