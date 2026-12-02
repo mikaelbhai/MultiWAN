@@ -106,6 +106,32 @@ mw_lan_addr() { local i; i=$(uci -q get network.lan.ipaddr 2>/dev/null); i="${i%
     [ -n "$i" ] || i=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
     printf '%s' "$i"; }
 
+# Where the panel really listens (init.d/mwadmin wrote it): the first IPv4 address uhttpd has for the panel port, else
+# mw_lan_addr. The website relay, the SSH tunnel and the after-update check all use this, so they can never ask a
+# different address than the panel's (Router-2, Dec 2 2026: panel on an old address, every website call failed).
+mw_panel_addr() { local p a; p=$(uci -q get mwadmin.@main[0].port 2>/dev/null); [ -n "$p" ] || p=8080
+    a=$(uci -q get uhttpd.mwadmin.listen_http 2>/dev/null | tr ' ' '\n' | sed -n "s/^\([0-9][0-9.]*\):$p\$/\1/p" | head -n1)
+    [ "$a" = 0.0.0.0 ] && a=127.0.0.1
+    [ -n "$a" ] || a=$(mw_lan_addr)
+    printf '%s' "$a"; }
+
+# Does the panel answer at that address? Any HTTP answer counts (even "not signed in"); no answer at all does not.
+mw_panel_answers() { local a p c; a=$(mw_panel_addr); p=$(uci -q get mwadmin.@main[0].port 2>/dev/null); [ -n "$p" ] || p=8080
+    [ -n "$a" ] || return 1
+    c=$(curl -s -m "${1:-8}" -o /dev/null -w '%{http_code}' "http://$a:$p/cgi-bin/mwadmin/status" 2>/dev/null)
+    [ -n "$c" ] && [ "$c" != 000 ]; }
+
+# The panel does not answer: restart it, at most once every 10 minutes (a stamp in RAM). <why> goes to the log and
+# the router's events. True when it answers again afterwards.
+mw_panel_heal() { local st=/tmp/mwadmin/panel_heal_at now last; now=$(date +%s); last=$(cat "$st" 2>/dev/null || echo 0)
+    [ $((now - last)) -ge 600 ] || return 1
+    mkdir -p /tmp/mwadmin; echo "$now" > "$st"
+    logger -t mwadmin "the panel did not answer at $(mw_panel_addr) ($1); restarting it"
+    sh /usr/lib/mwadmin/events.sh add sys warn "The router's panel stopped answering ($1), so the router restarted it by itself" >/dev/null 2>&1
+    /etc/init.d/mwadmin restart >/dev/null 2>&1
+    local w=0; while [ $w -lt 20 ]; do mw_panel_answers 3 && return 0; sleep 2; w=$((w + 2)); done
+    return 1; }
+
 # ---------------------------------------------------------------------------
 # Input validation
 # ---------------------------------------------------------------------------

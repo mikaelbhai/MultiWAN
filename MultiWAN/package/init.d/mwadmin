@@ -226,6 +226,15 @@ start_service() {
 
     /etc/init.d/uhttpd reload
 
+    # The website's SSH tunnel forwards to the panel's address as it was when the tunnel connected (tunnel.sh writes it
+    # to /tmp/mwremote.target). The panel just moved: reconnect the tunnel to the new address.
+    ( . /usr/lib/mwadmin/common.sh
+      t=$(cat /tmp/mwremote.target 2>/dev/null)
+      if [ -n "$t" ] && [ "$t" != "$(mw_panel_addr)" ]; then
+          logger -t mwadmin "the panel moved from $t to $(mw_panel_addr); reconnecting the website tunnel"
+          /etc/init.d/mwremote restart
+      fi ) >/dev/null 2>&1 </dev/null &
+
     # The panel on a PRIVATE WAN address too (a router plugged into another router), for that network only.
     # Also kept current by /etc/hotplug.d/iface/96-mwwanpanel. Backgrounded: it may reload fw4 once.
     [ -x /usr/lib/mwadmin/wanpanel.sh ] && ( sh /usr/lib/mwadmin/wanpanel.sh apply >/dev/null 2>&1 & )

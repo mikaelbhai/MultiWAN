@@ -159,3 +159,22 @@ update does not restart the panel service, so the panel still listened on the ol
 init.d/mwadmin only run when it starts). Fix (next bundle): relay.sh asks the address uhttpd.mwadmin really listens
 on first; setup.sh restarts mwadmin after an update when lan is a DHCP client. Router-2 itself recovers at its next
 start (power cycle), or by itself at its next DHCP renewal (hotplug 94-mwlanaddr, about 6 hours).
+
+### So it cannot happen again (bundle after 1938, same day)
+
+- One answer to "where does the panel listen": common.sh `mw_panel_addr` (the IPv4 address uhttpd.mwadmin has for
+  the panel port, else `mw_lan_addr`). The website relay, the SSH tunnel and the update check all use it.
+- Self-repair: when a website call finds nothing listening (curl exit 7), relay.sh restarts the panel
+  (`mw_panel_heal`, at most once every 10 minutes, logged and shown in the router's events) and asks again. A slow
+  answer (timeout) never restarts anything.
+- SSH tunnel: tunnel.sh now forwards to `mw_panel_addr` (before: network.lan.ipaddr, empty in Mode 3, then the first
+  br-lan address, which could be an old alias). It writes the address to /tmp/mwremote.target; init.d/mwadmin
+  reconnects the tunnel when the panel moves elsewhere.
+- Update check and undo (fw.sh `fw_install`): before installing, every file the new version replaces is copied to RAM.
+  After installing, the panel must answer at `mw_panel_addr` within about a minute, or after one restart of it.
+  Otherwise the copied files go back, files the new version added are removed, the previous setup.sh runs and the
+  website shows "went back to version X by itself". An install that stops part way is undone the same way. When the
+  panel did not answer before the update either, nothing is undone. The check runs in the installed fw.sh, so it
+  protects updates installed by a router that already has this version, not the update to it.
+
+Tests: t_fw/test_heal.sh (52).

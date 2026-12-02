@@ -15,6 +15,7 @@
 # install, and dropping openssh-client + OpenSSL frees ~2 MB of flash.
 # Its key is the same ed25519 key in Dropbear's file format.
 KEYFILE=/etc/mwadmin/remote_id_dropbear
+. /usr/lib/mwadmin/common.sh
 # services start with HOME=/; dbclient keeps the pinned server keys in ~/.ssh
 export HOME=/root
 STATE=/tmp/mwremote.pair
@@ -37,9 +38,11 @@ fi
 pair=$(cat "$STATE" 2>/dev/null); [ "$pair" = "B" ] || pair=A
 fails=0
 while true; do
-    target=$(uci -q get network.lan.ipaddr); target="${target%%/*}"
-    [ -z "$target" ] && target=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+    # where the panel really listens (common.sh): on a Mode 3 / AP router network.lan.ipaddr is empty and the first
+    # br-lan address could be an old alias the panel no longer uses (Dec 2 2026)
+    target=$(mw_panel_addr)
     [ -z "$target" ] && target=127.0.0.1
+    echo "$target" > /tmp/mwremote.target      # init.d/mwadmin restarts the tunnel when the panel moves elsewhere
     if [ "$pair" = "A" ]; then p=$base; else p=$((base + 2)); fi
     sshfwd=""
     [ -n "$want_ssh" ] && sshfwd="-R 127.0.0.1:$((p + 1)):127.0.0.1:$(uci -q get dropbear.@dropbear[0].Port || echo 22)"

@@ -62,6 +62,81 @@ fw_probe() {     # [now]: once an hour unless "now"
 
 fw_state() { mkdir -p "$FW_DIR"; printf '%s\t%s\t%s\n' "$1" "$(date +%s)" "$2" > "$FW_STATE"; }
 
+# --- undo an update that cuts the router off (Dec 2 2026: an update left Router-2's panel where the website could not
+# reach it, and only a power cut fixed it). Before installing, every file the new version replaces is copied to RAM;
+# afterwards the panel must answer where the website asks it (common.sh mw_panel_answers). If it does not, even after
+# one restart of the panel, the copied files go back and the router runs its previous version again.
+# FW_ROOT and MW_INITD exist for the tests only.
+FW_ROOT="${FW_ROOT:-}"
+MW_INITD="${MW_INITD:-/etc/init.d}"
+fw_backup() {    # <unpacked package>: copy what it would replace; names of files it would add go to old.added
+    local src dst mode
+    rm -rf "$FW_DIR/old"; mkdir -p "$FW_DIR/old" || return 1
+    : > "$FW_DIR/old.added"
+    while IFS='|' read -r src dst mode; do
+        [ -n "$dst" ] || continue
+        if [ -f "$FW_ROOT$dst" ]; then
+            mkdir -p "$FW_DIR/old$(dirname "$dst")" && cp -p "$FW_ROOT$dst" "$FW_DIR/old$dst" || return 1
+        else
+            echo "$dst" >> "$FW_DIR/old.added"
+        fi
+    done < "$1/files.txt"
+}
+fw_restore() {   # put the copied files back (each swapped in whole), remove the ones the new version added
+    local f
+    ( cd "$FW_DIR/old" && find . -type f ) | while read -r f; do
+        f="${f#.}"
+        mkdir -p "$FW_ROOT$(dirname "$f")"
+        cp -p "$FW_DIR/old$f" "$FW_ROOT$f.new" && mv "$FW_ROOT$f.new" "$FW_ROOT$f"
+    done
+    while read -r f; do [ -n "$f" ] && rm -f "$FW_ROOT$f"; done < "$FW_DIR/old.added"
+}
+fw_verify() {    # the panel answers within about a minute (setup.sh may restart it a few seconds after it ends), or
+                 # after one restart of it
+    local w=0
+    sleep 8
+    while [ $w -lt 60 ]; do mw_panel_answers 5 && return 0; sleep 5; w=$((w + 5)); done
+    log "after the update the panel did not answer at $(mw_panel_addr); restarting it once"
+    "$MW_INITD/mwadmin" restart >/dev/null 2>&1
+    w=0
+    while [ $w -lt 30 ]; do mw_panel_answers 5 && return 0; sleep 5; w=$((w + 5)); done
+    return 1
+}
+fw_undo() {      # <previous version> <why>
+    log "software update undone ($2); going back to $1"
+    fw_restore
+    sh "$FW_ROOT/usr/lib/mwadmin/setup.sh" "$1" >/dev/null 2>&1
+    "$MW_INITD/mwadmin" restart >/dev/null 2>&1
+    sh "$FW_ROOT/usr/lib/mwadmin/events.sh" add sys warn "Software update undone: $2. The router went back to version $1." >/dev/null 2>&1
+}
+fw_install() {   # <version>: install the unpacked package, check, undo when needed; sets the state
+    local want="$1" prev before=0
+    prev=$(fw_current)
+    # only an update that BREAKS the panel is undone: when the panel did not answer before either, it is not the
+    # update's fault and nothing is undone
+    mw_panel_answers 5 && before=1
+    if ! fw_backup "$FW_DIR/new"; then
+        rm -rf "$FW_DIR/old" "$FW_DIR/old.added"
+        fw_state failed "There was no room to keep a copy of the current version, so nothing was changed."
+        return 1
+    fi
+    if ( cd "$FW_DIR/new" && sh ./apply.sh "$want" ) >"$FW_DIR/apply.log" 2>&1; then
+        fw_state running "Installed version $want. Checking that the router can still be reached."
+        if [ "$before" = 0 ] || fw_verify; then
+            fw_state ok "Now running version $want."
+            log "software upgraded to $want"
+        else
+            fw_undo "$prev" "with version $want the router's panel stopped answering"
+            fw_state failed "Version $want was installed, but then the router's panel stopped answering, so the router went back to version $prev by itself."
+        fi
+    else
+        fw_undo "$prev" "installing version $want failed part way"
+        fw_state failed "Installing version $want failed part way, so the router went back to version $prev. Press Upgrade again."
+        log "software upgrade to $want FAILED"
+    fi
+    rm -rf "$FW_DIR/old" "$FW_DIR/old.added"
+}
+
 fw_run() {       # <version> <sha256>
     local want="$1" sum="$2" got
     mkdir -p "$FW_DIR"
@@ -97,13 +172,7 @@ fw_run() {       # <version> <sha256>
         fw_state failed "The package could not be unpacked. Nothing was changed."; lock_release fw; exit 1
     fi
     fw_state running "Installing version $want."
-    if ( cd "$FW_DIR/new" && sh ./apply.sh "$want" ) >"$FW_DIR/apply.log" 2>&1; then
-        fw_state ok "Now running version $want."
-        log "software upgraded to $want"
-    else
-        fw_state failed "Installing failed part way. Press Upgrade again."
-        log "software upgrade to $want FAILED"
-    fi
+    fw_install "$want"
     rm -rf "$FW_DIR/new" "$FW_DIR/fw.tar.gz"
     lock_release fw
 }

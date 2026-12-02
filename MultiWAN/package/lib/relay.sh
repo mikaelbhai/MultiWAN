@@ -17,19 +17,28 @@ TOK=$(cat /etc/mwadmin/portal_token 2>/dev/null)
 PORT=$(uget_d mwadmin.@main[0].port 8080)
 
 answer() {   # id method path body
-    local id="$1" method="$2" path="$3" body="$4" d="/tmp/mwrelay.$1" lan code ctype disp enc
+    local id="$1" method="$2" path="$3" body="$4" d="/tmp/mwrelay.$1" lan code ctype disp enc rc
     case "$path" in /cgi-bin/mwadmin/*) ;; *) return ;; esac
-    # where the panel really listens (init.d/mwadmin wrote it), then this router's address. Not network.lan.ipaddr
-    # alone: empty in AP mode / Mode 3. Not mw_lan_addr alone: after an update the panel can still be on an older
-    # address until it restarts, and then every website call failed (Router-2, Dec 2 2026).
-    lan=$(uci -q get uhttpd.mwadmin.listen_http | tr ' ' '\n' | sed -n "s/:$PORT\$//p" | head -n1)
-    [ -n "$lan" ] || lan=$(mw_lan_addr)
     mkdir -p "$d"
-    if [ "$method" = "POST" ]; then
-        printf '%s' "$body" > "$d/in"
-        curl -s -m 120 -D "$d/h" -o "$d/out" -X POST -H 'Content-Type: application/json' --data-binary @"$d/in" "http://$lan:$PORT$path"
-    else
-        curl -s -m 120 -D "$d/h" -o "$d/out" "http://$lan:$PORT$path"
+    [ "$method" = "POST" ] && printf '%s' "$body" > "$d/in"
+    call() {
+        # where the panel really listens (common.sh mw_panel_addr). Not network.lan.ipaddr alone: empty in AP mode /
+        # Mode 3. Not mw_lan_addr alone: after an update the panel can still be on an older address until it
+        # restarts, and then every website call failed (Router-2, Dec 2 2026).
+        lan=$(mw_panel_addr)
+        rm -f "$d/h" "$d/out"
+        if [ "$method" = "POST" ]; then
+            curl -s -m 120 -D "$d/h" -o "$d/out" -X POST -H 'Content-Type: application/json' --data-binary @"$d/in" "http://$lan:$PORT$path"
+        else
+            curl -s -m 120 -D "$d/h" -o "$d/out" "http://$lan:$PORT$path"
+        fi
+    }
+    call; rc=$?
+    # Nothing listens there (curl 7: could not connect): the panel is down or on another address. Restart it once
+    # (common.sh mw_panel_heal, at most every 10 minutes) and ask again, instead of failing every website call until
+    # someone restarts the router. A slow answer (timeout) is not a reason to restart anything.
+    if [ "$rc" = 7 ] && mw_panel_heal "the website could not reach it"; then
+        call
     fi
     code=$(sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$d/h"); [ -z "$code" ] && code=502
     enc() { printf '%s' "$1" | tr -d '\r' | sed 's/%/%25/g; s/ /%20/g; s/"/%22/g; s/;/%3B/g; s/=/%3D/g; s/&/%26/g; s/+/%2B/g; s#/#%2F#g'; }
