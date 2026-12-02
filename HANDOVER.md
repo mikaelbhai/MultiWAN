@@ -15,7 +15,7 @@ session working in this repository.
 |---|---|---|
 | Source code | This GitHub repository (`mikaelbhai/MultiWAN`). The owner's Claude Code pushes to it from the owner's PC | **The developer's own repository**: a fork of this one, or a new repository with this history (step A). This one is archived at cutover (step F) |
 | Website (`webapp/`, `portal/`) | baytaar.com, on the developer's host | Already there |
-| Router software downloads (`fw/`) | **mikaelbhai.com/router/fw**: the routers' built-in default (`fw.sh`, `fw_base`) | baytaar.com/fw (steps B and C) |
+| Router software downloads (`fw/`) | **mikaelbhai.com/router/fw**: the routers' built-in default (`fw.sh`, `fw_base`) | **baytaar.com/router/fw** (step B). From bundle 1.1.0.202612020542 the routers move there by themselves (C2) |
 | Shared settings and USB backups (`policy.php`) | Routers send them to **mikaelbhai.com/router/policy.php** (built-in default in `policy.sh`). That site does not know a baytaar.com router's token, so the answer is 401 and shared settings never reach the other routers of a place | Fixed in the next bundle: the router uses the `policy.php` of the website it joined (step C1) |
 | Website check-ins, relay, tunnels | The website each router joined (`mwadmin.sync.url`, `mwadmin.relay.url`, set by `connect.sh`) | Already baytaar.com. No routers report to mikaelbhai.com any more (its routers table was empty on Dec 1 2026) |
 | Big files: `BaytaarInstaller.exe`, `BaytaarRouter.apk` | GitHub release `downloads` of this repository | A `downloads` release in the developer's repository. Neither a fork nor a copy brings release files along, so they are uploaded again (step A) |
@@ -80,12 +80,22 @@ git fetch upstream && git merge upstream/main
 those two files somewhere public and change the links in step F.
 
 ### B. Router software on baytaar.com (developer)
-- [ ] Replace baytaar.com `fw/` with an exact copy of mikaelbhai.com/router/fw: `baytaar-fw.tar.gz` first, then
-      `version.json`. Today baytaar.com still serves 1.1.0.202611201615 (Nov 20).
-- [ ] Check it: `curl -s https://baytaar.com/fw/baytaar-fw.tar.gz | sha256sum` must equal the `sha256` in
-      `https://baytaar.com/fw/version.json`.
-- [ ] Until step G, publish every new bundle to **both** places, tarball first. The router's download uses
-      `curl` without `-L`, so a redirect from the old site does not work. It must be a real copy.
+Routers on bundle 1.1.0.202612020542 or later look once an hour at **`https://baytaar.com/router/fw/`**. While
+nothing proper is there, they keep using mikaelbhai.com/router/fw. The first time that address has a current
+version, they switch to it **for good** and never look at mikaelbhai.com again (step C2). So:
+- [ ] Make the folder `router/fw/` in the baytaar.com web root (today it answers 404). Put in an exact copy of
+      mikaelbhai.com/router/fw: `baytaar-fw.tar.gz` first, then `version.json`.
+- [ ] Check it: `curl -s https://baytaar.com/router/fw/baytaar-fw.tar.gz | sha256sum` must equal the `sha256` in
+      `https://baytaar.com/router/fw/version.json`.
+- [ ] Keep `baytaar.com/fw/` the same copy too: the website's own pages read `fw/version.json` (it still has the
+      Nov 20 version today).
+- [ ] Until step G, publish every new bundle to **both** places, tarball first.
+- **This address is now built into the routers.** Serve real files there: the router's download uses `curl` without
+  `-L`, so a redirect does not work. If you later move updates to another page or system, publish one bundle at
+  this address that points the routers at the new place (`FW_NEW` in `fw.sh`, or set `mwadmin.fw.url`).
+- A router only switches when the version there is not older than its own and not older than mikaelbhai.com's, and
+  the package can be downloaded. An empty, broken or old folder does no harm: the routers simply stay on the old
+  address.
 
 ### B2. Website update: site history and blocked attempts (developer, before routers get the Dec 1 evening bundle)
 Routers now hand their site list to the USB drive or the website every 4 hours and then delete it. They also mark the
@@ -106,22 +116,17 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
 - [x] **C1, shared settings (published in 1.1.0.202612012036):** `policy.sh` `pl_url` now uses `<site>/policy.php`, where the site is
       `mwadmin.sync.url` without `/ingest.php`. An explicit `mwadmin.sync.policy_url` still wins, and the old address
       is only the last fallback. In source Dec 1 2026; it ships in the next bundle.
-- [ ] **C2, software downloads: only after step B.** Make `fw_base` in `fw.sh` follow the joined site the same way.
-      If it ships before baytaar.com/fw is current, the router's `/software/check` reports the old Nov 20 version,
-      and the website's Update button offers a **downgrade**. The patch:
-
-```sh
-fw_base() {
-    local u; u=$(uget mwadmin.fw.url)
-    [ -n "$u" ] && { echo "$u"; return; }
-    u=$(uget mwadmin.sync.url)
-    case "$u" in */ingest.php) echo "${u%/ingest.php}/fw"; return ;; esac
-    echo "https://mikaelbhai.com/router/fw"
-}
-```
+- [x] **C2, software downloads (built in 1.1.0.202612020542, Dec 2 2026):** `fw.sh` `fw_probe` looks at
+      `https://baytaar.com/router/fw` once an hour (from `events.sh push`) and on every `/software/check`. It
+      switches only when that address has a version not older than the router's own and mikaelbhai.com's, and its
+      package downloads. It then writes the address to `mwadmin.fw.url`, and from then on `fw_probe` does nothing. A
+      set `mwadmin.fw.url` always wins. Unlike the first plan, this can ship before step B: until step B, nothing
+      changes.
 
 ### D. Roll out and check (either side)
-- [ ] Bring every router to the bundle with C1, then to the bundle with C2 ("Update all" on the website).
+- [ ] Bring every router to 1.1.0.202612020542 or later ("Update all" on the website). It has C1 and C2.
+- [ ] After step B: within an hour, each router's log shows `software updates now come from https://baytaar.com/router/fw`,
+      and `uci get mwadmin.fw.url` gives that address.
 - [ ] Check each router:
       - `uci get mwadmin.sync.url` points at baytaar.com.
       - `logread | grep -i policy` shows no 401.
@@ -204,3 +209,4 @@ fw_base() {
 | Dec 1 2026 | owner | Plan changed: the developer makes their own repository (a fork, or a new one with the full history) instead of getting access to this one; this one is archived at cutover. |
 | Dec 1 2026 | owner | Site history: routers hand their site list to the USB drive or the website every 4 hours and delete it; blocked lookups are marked. Bundle 1.1.0.202612012236 built, not published. Website files in step B2 to deploy first. |
 | Dec 2 2026 | owner | Bundle 1.1.0.202612012236 published on mikaelbhai.com/router/fw (sha256 a1a6444f...cd43c). No router updated to it yet. Website files in step B2 still to deploy. |
+| Dec 2 2026 | owner | C2 built in bundle 1.1.0.202612020542: routers move to baytaar.com/router/fw by themselves once step B is done. |

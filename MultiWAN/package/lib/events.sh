@@ -403,7 +403,9 @@ ev_watch() {
 
 case "$1" in
     watch) ev_watch ;;
-    push)  ev_push ;;
+    push)  ev_push
+           # once an hour: have updates moved to the new website yet? (fw.sh fw_probe; no-op once they have)
+           [ -n "$(uget mwadmin.fw.url)" ] || ( sh /usr/lib/mwadmin/fw.sh probe >/dev/null 2>&1 & ) ;;
     add)   ev_add "$2" "$3" "$4" ;;
     bootcheck) ev_boot_finish ;;                 # from /etc/hotplug.d/ntp/30-mwclock: the clock is right now
     uplink) cat /tmp/mwadmin/uplink.state 2>/dev/null || echo "not running" ;;

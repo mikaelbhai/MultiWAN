@@ -19,8 +19,46 @@ FW_DIR="$MW_RUN/fw"
 FW_STATE="$FW_DIR/state"            # running|ok|failed <TAB> epoch <TAB> message
 FW_VERFILE=/etc/mwadmin/fw_version
 
-fw_base()    { uget_d mwadmin.fw.url "https://mikaelbhai.com/router/fw"; }
+# Where updates come from. Moving to the new website (Dec 2 2026): every router looks at FW_NEW once an hour and
+# keeps using FW_OLD while nothing proper is there. The first time FW_NEW has a version that is not older than this
+# router's own or than FW_OLD's, and its package can be downloaded, the router writes FW_NEW to mwadmin.fw.url and
+# never looks at FW_OLD again (fw_probe stops at once when mwadmin.fw.url is set). A set mwadmin.fw.url always wins.
+FW_OLD="https://mikaelbhai.com/router/fw"
+FW_NEW="https://baytaar.com/router/fw"
+fw_base()    { uget_d mwadmin.fw.url "$FW_OLD"; }
 fw_current() { cat "$FW_VERFILE" 2>/dev/null || echo "unknown"; }
+
+fw_cabundle() {
+    local b=/tmp/mwadmin-cabundle.pem
+    [ -s "$b" ] || cat /etc/ssl/certs/ca-certificates.crt /usr/lib/mwadmin/le-intermediates.pem > "$b" 2>/dev/null
+    echo "$b"
+}
+fw_older() {     # <a> <b>: true when version a is older than version b
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -n1)" = "$2" ]
+}
+fw_verof() {     # <base>: the version its version.json names, empty when there is none
+    local v
+    v=$(curl -fsS -m 15 --cacert "$(fw_cabundle)" "$1/version.json?t=$(date +%s)" 2>/dev/null | jsonfilter -e '@.version' 2>/dev/null)
+    case "$v" in ''|*[!0-9.]*) return ;; esac
+    echo "$v"
+}
+fw_probe() {     # [now]: once an hour unless "now"
+    [ -n "$(uget mwadmin.fw.url)" ] && return 0
+    local stamp="$MW_RUN/fw_probe_at" t; t=$(date +%s)
+    if [ "$1" != "now" ] && [ -f "$stamp" ] && [ $((t - $(cat "$stamp" 2>/dev/null || echo 0))) -lt 3600 ]; then return 0; fi
+    mkdir -p "$MW_RUN"; echo "$t" > "$stamp"
+    local new old cur
+    new=$(fw_verof "$FW_NEW"); [ -n "$new" ] || return 0
+    cur=$(fw_current)
+    [ "$cur" != "unknown" ] && fw_older "$new" "$cur" && return 0
+    old=$(fw_verof "$FW_OLD")
+    [ -n "$old" ] && fw_older "$new" "$old" && return 0
+    curl -kfsS -m 60 -r 0-1023 -o /dev/null "$FW_NEW/baytaar-fw.tar.gz?v=$new" 2>/dev/null || return 0
+    [ "$(uget mwadmin.fw)" = "fw" ] || uci set mwadmin.fw='fw'
+    uci set mwadmin.fw.url="$FW_NEW"
+    uci commit mwadmin
+    log "software updates now come from $FW_NEW (version $new is there)"
+}
 
 fw_state() { mkdir -p "$FW_DIR"; printf '%s\t%s\t%s\n' "$1" "$(date +%s)" "$2" > "$FW_STATE"; }
 
@@ -84,8 +122,9 @@ api_software_get() {
 # upgrade started from the website, nothing vouches for the checksum here, so
 # this request verifies the website's certificate properly (no -k).
 api_software_check() {
-    local b=/tmp/mwadmin-cabundle.pem j ver sum notes cur
-    [ -s "$b" ] || cat /etc/ssl/certs/ca-certificates.crt /usr/lib/mwadmin/le-intermediates.pem > "$b" 2>/dev/null
+    local b j ver sum notes cur
+    fw_probe now
+    b=$(fw_cabundle)
     j=$(curl -fsS -m 15 --cacert "$b" "$(fw_base)/version.json?t=$(date +%s)" 2>/dev/null)
     [ -n "$j" ] || { json_error "Could not reach $(fw_base) to check for updates."; return; }
     ver=$(printf '%s' "$j" | jsonfilter -e '@.version' 2>/dev/null)
@@ -116,5 +155,6 @@ case "${0##*/}" in
     fw.sh)
         case "$1" in
             run)   fw_run "$2" "$3" ;;
+            probe) fw_probe "$2" ;;
         esac ;;
 esac
