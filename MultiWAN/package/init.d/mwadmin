@@ -185,6 +185,15 @@ start_service() {
     # runs on a fresh install, before anything has ever written to it.
     [ -f /etc/config/mwadmin ] || touch /etc/config/mwadmin
 
+    # AP mode / Mode 3 / Router 2 without DHCP turn this router's DNS server off (port 0). Then the router itself must
+    # not ask 127.0.0.1 either, or it cannot look up any name (website, updates, alerts). Routers switched before
+    # Dec 2 2026 have that wrong; fixed here once (modeswitch.sh apply_ap_mode sets it for new switches).
+    if [ "$(uci -q get dhcp.@dnsmasq[0].port)" = 0 ] && [ "$(uci -q get dhcp.@dnsmasq[0].localuse)" != 0 ]; then
+        uci set dhcp.@dnsmasq[0].localuse='0'; uci commit dhcp
+        ln -sf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf
+        logger -t mwadmin "DNS server is off here, so the router now uses its upstream DNS itself"
+    fi
+
     configure_uhttpd || return 1
 
     mkdir -p /tmp/mwadmin/ports /tmp/mwadmin/locks

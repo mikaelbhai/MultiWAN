@@ -19,7 +19,7 @@ PORT=$(uget_d mwadmin.@main[0].port 8080)
 answer() {   # id method path body
     local id="$1" method="$2" path="$3" body="$4" d="/tmp/mwrelay.$1" lan code ctype disp enc
     case "$path" in /cgi-bin/mwadmin/*) ;; *) return ;; esac
-    lan=$(uci -q get network.lan.ipaddr | cut -d/ -f1)
+    lan=$(mw_lan_addr)   # not network.lan.ipaddr: empty in AP mode / Mode 3 (Dec 2 2026)
     mkdir -p "$d"
     if [ "$method" = "POST" ]; then
         printf '%s' "$body" > "$d/in"

@@ -1,0 +1,19 @@
+#!/bin/sh
+# /etc/hotplug.d/iface/94-mwlanaddr
+# The home network got a (new) address from another router: AP mode and Mode 3, where lan is a DHCP client.
+# The panel listens on specific addresses only (init.d/mwadmin), so it must move to the new one. Without this, a
+# switch to AP mode or Mode 3 left the panel on the old address until a reboot: nothing could reach it, not the
+# browser and not the website, the switch could not be confirmed, and it rolled back. Found Dec 2 2026.
+
+[ "$INTERFACE" = lan ] || exit 0
+case "$ACTION" in ifup|ifupdate) ;; *) exit 0 ;; esac
+[ "$(uci -q get network.lan.proto)" = dhcp ] || exit 0
+[ -x /etc/init.d/mwadmin ] || exit 0
+
+addr=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+[ -n "$addr" ] || exit 0
+uci -q get uhttpd.mwadmin.listen_http | tr ' ' '\n' | grep -q "^$addr:" && exit 0
+
+logger -t mwadmin "home network address is now $addr; moving the panel there"
+( /etc/init.d/mwadmin restart >/dev/null 2>&1 & )
+exit 0

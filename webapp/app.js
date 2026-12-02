@@ -2702,7 +2702,7 @@ views.mode = function () {
         : probe.via === 'wifi'
           ? '<p>This router repeats <b>' + esc(probe.ssid) + '</b> (wireless bridge) and broadcasts <b>' + esc(wifiName) + '</b>. Devices get their addresses from that Wi-Fi. Reach this router afterwards through its Wi-Fi, or by cable at 192.168.199.1.</p>'
           : '<p>This router becomes an access point on the network of the cable and broadcasts <b>' + esc(wifiName) + '</b>. Devices get their addresses from that network.</p>';
-      what += '<p style="margin-top:8px">If you cannot reconnect, it goes back by itself after 90 seconds.</p>';
+      what += '<p style="margin-top:8px">It keeps the change by itself once it reaches the other router. If it cannot, it goes back by itself after 90 seconds.</p>';
     }
     confirmModal('Switch to ' + modeName(m === 'node' ? 'node' : m) + '?', what + '<p style="margin-top:10px">You have 90 seconds to reconnect and confirm.</p>', 'Switch').then(function (go) {
       if (!go) return;

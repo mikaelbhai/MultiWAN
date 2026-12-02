@@ -134,6 +134,13 @@ apply_ap_mode() {
     uci -q delete dhcp.guest
     # Stop answering DNS too; the upstream router handles it.
     uci set dhcp.@dnsmasq[0].port='0'
+    # ...and stop pointing the router itself at that silent DNS. dnsmasq writes "nameserver 127.0.0.1" into
+    # /tmp/resolv.conf even with port 0 (localuse defaults to on), so in AP / node / Router 2 without DHCP the router
+    # could not look up any name: no website link, no updates, no alerts. Found Dec 2 2026 when a node switch rolled
+    # back because the confirm from baytaar.com never reached it. With localuse off, the router uses the DNS servers
+    # its own address came with (resolv.conf.auto, written by netifd).
+    uci set dhcp.@dnsmasq[0].localuse='0'
+    [ -n "$MW_DRY" ] || ln -sf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf
 
     # --- Routing and firewall OFF --------------------------------------------
     svc /etc/init.d/mwan3 stop 2>/dev/null
@@ -305,6 +312,25 @@ arm_rollback() {
     return 1
 }
 
+# A switch to Mode 3 (node) or AP mode keeps itself once it is really on the other network: the NEW connection (lan
+# as a DHCP client, or wwan for a repeater) has a gateway and that gateway answers. Then anyone on that network can
+# reach this router, so there is nothing to roll back from. Before Dec 2 2026 only a confirm from the browser counted,
+# and a switch made from the website could never be confirmed in time (the website link comes back last).
+# The interface status comes from netifd (what is running), not uci, so the old mode's route cannot count.
+mode_online_ok() {
+    local mode ifc j gw
+    mode=$(cat "$MODE_FILE" 2>/dev/null)
+    case "$mode" in node|ap) ;; *) return 1 ;; esac
+    ifc=lan
+    [ "$mode" = node ] && [ "$(uci -q get mwadmin.node.uplink)" = repeater ] && ifc=wwan
+    j=$(ubus call network.interface.$ifc status 2>/dev/null) || return 1
+    [ "$(printf '%s' "$j" | jsonfilter -e '@.up' 2>/dev/null)" = true ] || return 1
+    gw=$(printf '%s' "$j" | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -n1)
+    [ -n "$gw" ] || return 1
+    ping -c 1 -W 2 "$gw" >/dev/null 2>&1 || return 1
+    MODE_ONLINE="reaches $gw on its new connection ($ifc)"
+}
+
 _rollback_timer() {
     local restore_to="$1"
     # First act, before any waiting: this file is arm_rollback's only proof
@@ -314,6 +340,12 @@ _rollback_timer() {
     while [ $waited -lt $ROLLBACK_SECONDS ]; do
         if [ -f "$CONFIRM_FILE" ]; then
             log "mode switch confirmed by user; rollback cancelled"
+            rm -f "$PENDING_FILE" "$TIMER_FILE"
+            exit 0
+        fi
+        if [ $waited -ge 20 ] && mode_online_ok; then
+            log "mode switch kept by itself: it $MODE_ONLINE; rollback cancelled"
+            sh /usr/lib/mwadmin/events.sh add sys info "New mode kept: this router $MODE_ONLINE" >/dev/null 2>&1
             rm -f "$PENDING_FILE" "$TIMER_FILE"
             exit 0
         fi
@@ -503,9 +535,9 @@ switch_to_node() {         # <request file>
     local secs="$ROLLBACK_SECONDS" msg
     if arm_rollback "$cur"; then
         case "$NODE_UPLINK" in
-            repeater) msg="Mode 3 (repeater) applied. It now joins that Wi-Fi; connect to this router's Wi-Fi and confirm within 90 seconds, or it returns to how it was." ;;
-            mesh)     msg="Mode 3 (mesh node) applied. Confirm within 90 seconds from Router 2's network, or it returns to how it was." ;;
-            *)        msg="Mode 3 (cable node) applied. Plug it into Router 2 and confirm within 90 seconds, or it returns to how it was." ;;
+            repeater) msg="Mode 3 (repeater) applied. It now joins that Wi-Fi and keeps the change by itself once it is connected; if it cannot connect within 90 seconds, it returns to how it was." ;;
+            mesh)     msg="Mode 3 (mesh node) applied. It keeps the change by itself once it reaches the other router over the mesh; if it cannot within 90 seconds, it returns to how it was." ;;
+            *)        msg="Mode 3 (cable node) applied. It keeps the change by itself once it reaches the other router by cable; if it cannot within 90 seconds, it returns to how it was." ;;
         esac
     else
         secs=0; msg="Mode 3 applied, but the automatic revert timer FAILED TO START. Recover with failsafe mode if you cannot reconnect."

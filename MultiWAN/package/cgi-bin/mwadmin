@@ -194,7 +194,7 @@ do_logout() {
 # that way is not offered (the relay host is a shared server).
 if [ "$ROUTE" = "/login" ]; then
     case "${REMOTE_ADDR:-}" in
-        127.0.0.1|::1|"$(uci -q get network.lan.ipaddr | cut -d/ -f1)")
+        127.0.0.1|::1|"$(mw_lan_addr)")
             send_headers "403 Forbidden"; json_error "Password sign-in is not available through the remote tunnel."; exit 0 ;;
     esac
 fi

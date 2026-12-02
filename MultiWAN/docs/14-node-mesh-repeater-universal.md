@@ -100,3 +100,23 @@ also turned on Wi-Fi that was switched off.
 
 Tested on the PC with stand-ins for uci, ubus, curl and jsonfilter (40 checks); the gateway lookup and the address check
 were tried read-only on Router 1. Not yet tried between two real routers.
+
+## 2026-12-02 (later): why the first real switch rolled back, and the fix
+
+Router-2 in the AI Lab was switched to Mode 3 by cable from the website. The switch worked, then rolled back after 90 s.
+Three faults, all in AP mode / Mode 3 / Router 2 without DHCP (anything where lan is a DHCP client and DNS is off):
+
+1. **The router could not look up names.** dnsmasq runs with `port 0` there, but still writes `nameserver 127.0.0.1`
+   into /tmp/resolv.conf (localuse defaults to on). So no website link, no updates, no alerts. Fix: `apply_ap_mode`
+   sets `dhcp.@dnsmasq[0].localuse=0` and links /tmp/resolv.conf to resolv.conf.auto; `init.d/mwadmin` fixes routers
+   that were switched earlier.
+2. **The panel stayed on the old address.** uhttpd listens on specific addresses only, picked at start; after the
+   switch's network restart the old address is gone. Fix: `/etc/hotplug.d/iface/94-mwlanaddr` restarts mwadmin when lan
+   (proto dhcp) comes up on an address the panel does not listen on. The website relay (`relay.sh`) and the cgi
+   tunnel check now use `mw_lan_addr` (common.sh), which falls back to the br-lan address.
+3. **Only a browser confirm counted.** A switch made from the website can never be confirmed in time. Fix:
+   `mode_online_ok` in modeswitch.sh. From 20 s on, a switch to node or AP mode keeps itself once the NEW connection
+   (lan, or wwan for a repeater; netifd's running state, not uci) is up with a gateway that answers a ping. Logged as
+   "mode switch kept by itself" plus an event. Router 2 / Router modes still need a confirm.
+
+Tests: scratchpad t_fw/test_keep.sh (27). Bundle 1.1.0.202612021722.

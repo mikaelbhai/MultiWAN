@@ -97,6 +97,11 @@ json_ok() {
 # ---------------------------------------------------------------------------
 uget() { uci -q get "$1" 2>/dev/null; }
 uget_d() { local v; v=$(uci -q get "$1" 2>/dev/null); [ -n "$v" ] && printf '%s' "$v" || printf '%s' "$2"; }
+# This router's own home-network address. In AP mode and Mode 3 the home network is a DHCP client, so there is no
+# network.lan.ipaddr: use the address br-lan actually has (what the panel listens on, see init.d/mwadmin).
+mw_lan_addr() { local i; i=$(uci -q get network.lan.ipaddr 2>/dev/null); i="${i%%/*}"
+    [ -n "$i" ] || i=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+    printf '%s' "$i"; }
 
 # ---------------------------------------------------------------------------
 # Input validation
