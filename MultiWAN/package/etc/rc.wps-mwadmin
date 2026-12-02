@@ -1,0 +1,6 @@
+#!/bin/sh
+# Baytaar: the router's WPS button (short press). When WPS is on it also works with the Wi-Fi off: lib/wps.sh turns
+# on the 5 GHz Wi-Fi first, and off again if no device joined. Otherwise the stock 40-wps_ap runs as before.
+[ "${SEEN:-0}" -ge 3 ] && exit 1
+[ -f /usr/lib/mwadmin/wps.sh ] || exit 1
+sh /usr/lib/mwadmin/wps.sh button

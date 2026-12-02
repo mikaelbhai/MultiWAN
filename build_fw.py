@@ -40,6 +40,8 @@ FILES = [
     # line up/down: outage alerts and the line history
     ('etc/mwan3.user', '/etc/mwan3.user', 0o755),
     ('etc/le-intermediates.pem', '/usr/lib/mwadmin/le-intermediates.pem', 0o644),
+    # the router's WPS button also works with the Wi-Fi off (lib/wps.sh), ahead of the stock /etc/rc.wps/40-wps_ap
+    ('etc/rc.wps-mwadmin', '/etc/rc.wps/30-mwadmin', 0o755),
 ]
 for f in sorted(os.listdir(os.path.join(PKG, 'lib'))):
     if f.endswith('.sh'):

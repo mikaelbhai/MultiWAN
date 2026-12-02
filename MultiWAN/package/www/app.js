@@ -1663,7 +1663,7 @@ views.wifi = function () {
 };
 
 /* WPS: a device joins the main Wi-Fi with the WPS button instead of the password (lib/wps.sh). */
-var wpsTimer = null;
+var wpsTimer = null, wpsStartedAt = 0;
 function wpsCard() {
   return '<div class="card" id="wps-card"><div class="card-head"><div><h3>WPS (push button)</h3>' +
     '<p>Connect a phone, printer or TV without typing the Wi-Fi password.</p></div>' +
@@ -1683,9 +1683,12 @@ function paintWps() {
       wpsPoll(3000);
       return;
     }
+    // just pressed: the Wi-Fi may be coming up first (it was off), so keep looking for a short while
+    var starting = !w.active && wpsStartedAt && Date.now() - wpsStartedAt < 45000;
+    if (w.active) wpsStartedAt = 0;
     if (w.on && w.supported) {
-      badge.className = 'badge ' + (w.active ? 'warn' : 'ok');
-      badge.textContent = w.active ? 'Waiting for a device' : 'On';
+      badge.className = 'badge ' + (w.active || starting ? 'warn' : 'ok');
+      badge.textContent = w.active ? 'Waiting for a device' : starting ? 'Starting…' : 'On';
       html += w.active
         ? '<div class="alert alert-info"><strong>Waiting for a device (2 minutes).</strong> Press the WPS button on the device now, ' +
           'or choose WPS in its Wi-Fi settings.</div>'
@@ -1693,9 +1696,11 @@ function paintWps() {
           : w.result === 'failed' ? '<div class="alert alert-warn"><strong>The last try did not work.</strong> Try again, and press the device\'s WPS button within 2 minutes.</div>' : '');
       html += '<p>' + (w.button ? 'Press the <strong>WPS button on the router</strong> (a short press), or the button below. ' : 'Press the button below. ') +
         'Then press WPS on the device within 2 minutes.</p>';
+      if (!w.wifi_on) html += '<p class="hint" style="margin:0 0 12px">The Wi-Fi is off. Pressing WPS turns on the 5 GHz Wi-Fi; ' +
+        'if no device joins within 2 minutes, it goes off again.</p>';
       if (w.problem) html += '<div class="alert alert-warn">' + esc(w.problem) + '</div>';
       html += '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-        '<button class="btn btn-primary" id="wps-start"' + (w.active || w.problem ? ' disabled' : '') + '>Connect a device</button>' +
+        '<button class="btn btn-primary" id="wps-start"' + (w.active || starting || w.problem ? ' disabled' : '') + '>Connect a device</button>' +
         '<button class="btn" id="wps-off">Turn off WPS</button></div>';
     } else {
       badge.className = 'badge'; badge.textContent = 'Off';
@@ -1718,10 +1723,10 @@ function paintWps() {
     };
     if (go) go.onclick = function () {
       go.disabled = true;
-      api('/wifi/wps/start', { method: 'POST', body: {} }).then(function (r) { toast(r.message, 'ok'); wpsPoll(1000); })
+      api('/wifi/wps/start', { method: 'POST', body: {} }).then(function (r) { wpsStartedAt = Date.now(); toast(r.message, 'ok'); wpsPoll(2000); })
         .catch(function (e) { go.disabled = false; toast(e.message, 'error'); });
     };
-    if (w.active) wpsPoll(3000);
+    if (w.active || starting) wpsPoll(3000);
   }).catch(function () {
     var body = $('#wps-body'); if (!body) return;
     // the Wi-Fi software is being swapped (or the router is busy): look again shortly

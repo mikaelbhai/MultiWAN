@@ -11,6 +11,8 @@
 # - wps_pushbutton=1 on every main access point (network lan, mode ap). OpenWrt then writes the WPS settings and
 #   /etc/rc.button/wps (hostapd-common: /etc/rc.wps/40-wps_ap) starts WPS on a short press of the router's button.
 # - WPA2 (or WPA2/WPA3 mixed) and a visible network name: WPS does not work with WPA3 only or a hidden name.
+# - the Wi-Fi may be off: pressing WPS then turns on the 5 GHz Wi-Fi for it (wps_wake), and off again if no device
+#   joined. The router's button goes through /etc/rc.wps/30-mwadmin ("wps.sh button"), ahead of the stock script.
 #
 #   GET  /wifi/wps        -> {supported, on, active, result, problem, button, installing}
 #   POST /wifi/wps {on}   -> on=1: install if needed (background job, /job), then turn on; on=0: turn off
@@ -35,21 +37,101 @@ wps_supported() { local b; b=$(wps_bin); [ -n "$b" ] && grep -q "wps_start" "$b"
 
 wps_on() { local s; for s in $(wps_aps); do [ "$(uci -q get wireless.$s.wps_pushbutton)" = "1" ] && { echo 1; return; }; done; echo 0; }
 
-wps_problem() {      # why WPS cannot work with the current Wi-Fi settings (empty: it can)
-    local s on=0
+wps_problem() {      # why WPS cannot work with the current Wi-Fi settings (empty: it can). Wi-Fi off is no problem:
+    local s           # WPS turns the 5 GHz Wi-Fi on for itself (wps_wake)
     [ -n "$(wps_aps)" ] || { echo "This router has no Wi-Fi of its own on the home network."; return; }
     for s in $(wps_aps); do
-        [ "$(uci -q get wireless.$s.disabled)" = "1" ] || [ "$(uci -q get wireless.$(uci -q get wireless.$s.device).disabled)" = "1" ] || on=1
         case "$(uci -q get wireless.$s.encryption)" in
             sae)      echo "WPS does not work with WPA3 only. Choose WPA2 or WPA2/WPA3 mixed for the Wi-Fi."; return ;;
             ''|none|owe) echo "The Wi-Fi has no password, so WPS is not needed."; return ;;
         esac
         [ "$(uci -q get wireless.$s.hidden)" = "1" ] && { echo "WPS does not work while the Wi-Fi name is hidden."; return; }
     done
-    [ "$on" = "1" ] || echo "The Wi-Fi is off."
 }
 
 wps_objs() { ubus -S list 'hostapd.*' 2>/dev/null | grep -v '^hostapd$'; }
+
+# ---- Wi-Fi off: WPS turns on the 5 GHz Wi-Fi for itself ---------------------------------------------------------------
+# Pressing WPS (the router's button or "Connect a device") while the main Wi-Fi is off turns on its 5 GHz access point
+# (2.4 GHz on a router without 5 GHz): the radio and the network, whichever was off. If a device joins, it stays on.
+# If none joins within the 2 minutes, what was turned on goes off again. What was changed: $WPS_WOKE (RAM).
+WPS_WOKE="$MW_RUN/wps_woke"
+
+wps_band() {         # <iface section> -> 5g|2g
+    local dev b
+    dev=$(uci -q get wireless.$1.device); b=$(uci -q get wireless.$dev.band)
+    [ -n "$b" ] || case "$(uci -q get wireless.$dev.hwmode)" in 11a) b=5g ;; *) b=2g ;; esac
+    echo "$b"
+}
+wps_live() {         # 1 when a main access point is on (it and its radio)
+    local s
+    for s in $(wps_aps); do
+        [ "$(uci -q get wireless.$s.disabled)" = "1" ] && continue
+        [ "$(uci -q get wireless.$(uci -q get wireless.$s.device).disabled)" = "1" ] && continue
+        echo 1; return
+    done
+    echo 0
+}
+wps_wake() {         # true when it turned something on
+    [ "$(wps_live)" = "1" ] && return 1
+    local s dev want=2g
+    for s in $(wps_aps); do [ "$(wps_band "$s")" = "5g" ] && want=5g; done
+    mkdir -p "$MW_RUN"; : > "$WPS_WOKE"
+    for s in $(wps_aps); do
+        [ "$(wps_band "$s")" = "$want" ] || continue
+        dev=$(uci -q get wireless.$s.device)
+        [ "$(uci -q get wireless.$dev.disabled)" = "1" ] && { uci set wireless.$dev.disabled='0'; echo "$dev" >> "$WPS_WOKE"; }
+        [ "$(uci -q get wireless.$s.disabled)" = "1" ] && { uci set wireless.$s.disabled='0'; echo "$s" >> "$WPS_WOKE"; }
+    done
+    [ -s "$WPS_WOKE" ] || return 1
+    uci commit wireless
+    wifi reload >/dev/null 2>&1
+    log "WPS: the Wi-Fi was off; turned on $want for WPS"
+    return 0
+}
+wps_unwake() {       # nobody joined: off again, what wps_wake turned on
+    [ -s "$WPS_WOKE" ] || return 0
+    local x
+    for x in $(cat "$WPS_WOKE"); do uci set wireless.$x.disabled='1'; done
+    uci commit wireless
+    wifi reload >/dev/null 2>&1
+    rm -f "$WPS_WOKE"
+    log "WPS: no device joined; the Wi-Fi is off again"
+}
+wps_joined() {       # 1 when the last WPS try on any access point succeeded
+    local o
+    for o in $(wps_objs); do
+        case "$(ubus -S call "$o" wps_status 2>/dev/null)" in *'"last_wps_result":"Success"'*) echo 1; return ;; esac
+    done
+    echo 0
+}
+wps_fire() {         # wps_start on every access point that has WPS; true when one took it
+    local o n=0
+    for o in $(wps_objs); do ubus -S call "$o" wps_start >/dev/null 2>&1 && n=$((n + 1)); done
+    [ $n -gt 0 ]
+}
+wps_go() {           # background (button or panel): wake the Wi-Fi if needed, start WPS, put it back if nobody joined
+    mkdir -p "$MW_RUN/locks"
+    # a second press while one is running: the Wi-Fi is already on, just listen again
+    lock_acquire wps || { wps_fire; return 0; }
+    local woke=0 i=0
+    wps_wake && woke=1
+    until wps_fire; do                       # after a wake the access point needs some seconds to come up
+        i=$((i + 2)); [ $i -gt 40 ] && break
+        sleep 2
+    done
+    if [ $woke = 1 ]; then
+        sleep 125                            # WPS listens for 2 minutes
+        while [ "$(ubus -S list 'hostapd.*' 2>/dev/null | while read -r o; do ubus -S call "$o" wps_status 2>/dev/null; done | grep -c '"pbc_status":"Active"')" -gt 0 ]; do
+            i=$((i + 5)); [ $i -gt 400 ] && break     # pressed again meanwhile: wait for that one too
+            sleep 5
+        done
+        if [ "$(wps_joined)" = "1" ]; then rm -f "$WPS_WOKE"; log "WPS: a device joined; the Wi-Fi stays on"
+        else wps_unwake; fi
+    fi
+    lock_release wps
+}
+wps_ready() { wps_supported && [ "$(wps_on)" = "1" ] && [ -z "$(wps_problem)" ]; }
 
 wps_set() {          # 1|0: the push button on every main access point, then the Wi-Fi reloads
     local s
@@ -121,7 +203,7 @@ api_wifi_wps_get() {
     done
     [ -d /sys/firmware/devicetree/base/keys/wps ] || ls /sys/firmware/devicetree/base/*keys*/*wps* >/dev/null 2>&1 && button=1
     [ -f "$JOB_DIR/title" ] && grep -q "WPS" "$JOB_DIR/title" 2>/dev/null && job_running && installing=1
-    json_ok "$(jbool supported "$(wps_supported && echo 1 || echo 0)"),$(jbool on "$(wps_on)"),$(jbool active "$active"),$(jstr result "$result"),$(jstr peer "$peer"),$(jstr problem "$(wps_problem)"),$(jbool button "$button"),$(jbool installing "$installing")"
+    json_ok "$(jbool supported "$(wps_supported && echo 1 || echo 0)"),$(jbool on "$(wps_on)"),$(jbool active "$active"),$(jstr result "$result"),$(jstr peer "$peer"),$(jstr problem "$(wps_problem)"),$(jbool button "$button"),$(jbool installing "$installing"),$(jbool wifi_on "$(wps_live)")"
 }
 
 api_wifi_wps_set() {
@@ -142,18 +224,27 @@ api_wifi_wps_set() {
 }
 
 api_wifi_wps_start() {
-    local o n=0 p
+    local p live
     p=$(wps_problem); [ -n "$p" ] && { json_error "$p"; return; }
     wps_supported || { json_error "Turn on WPS first."; return; }
     [ "$(wps_on)" = "1" ] || { json_error "Turn on WPS first."; return; }
-    for o in $(wps_objs); do ubus -S call "$o" wps_start >/dev/null 2>&1 && n=$((n + 1)); done
-    [ $n -gt 0 ] || { json_error "The Wi-Fi did not accept WPS. Wait a moment after turning it on and try again."; return; }
-    json_ok "$(jstr message 'Now press the WPS button on the device (or choose WPS in its Wi-Fi settings) within 2 minutes.')"
+    live=$(wps_live)
+    ( setsid sh /usr/lib/mwadmin/wps.sh go </dev/null >/dev/null 2>&1 & ) &
+    if [ "$live" = "1" ]; then
+        json_ok "$(jstr message 'Now press the WPS button on the device (or choose WPS in its Wi-Fi settings) within 2 minutes.')"
+    else
+        json_ok "$(jstr message 'The Wi-Fi was off: turning on 5 GHz for WPS (a few seconds). Then press WPS on the device within 2 minutes.')"
+    fi
 }
 
 case "${0##*/}" in
     wps.sh)
         case "$1" in
             install) wps_install ;;
+            go)      wps_go ;;
+            # the router's WPS button (/etc/rc.wps/30-mwadmin): ours when WPS is on, so it also works with the Wi-Fi off
+            button)  wps_ready || exit 1
+                     ( setsid sh /usr/lib/mwadmin/wps.sh go </dev/null >/dev/null 2>&1 & ) &
+                     exit 0 ;;
         esac ;;
 esac
