@@ -349,7 +349,20 @@ button.pl-node.on { background: #fff; border-color: var(--a1); box-shadow: 0 0 0
 .pl-link.off { color: var(--bad); }
 .pl-group { flex: 1 1 0; min-width: 170px; display: flex; flex-direction: column; gap: 6px; }
 .pl-group > .pl-node { flex: 1 1 auto; }
-.pl-nodes { display: flex; flex-direction: column; gap: 6px; margin-left: 18px; padding-left: 12px; border-left: 2px dashed var(--line-2); }
+.pl-nodes { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; background: var(--inset); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--r-md) var(--r-md); }
+.pl-group { gap: 0; }
+.pl-group.mesh > .pl-node { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.pl-mesh { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; font: 600 12.5px var(--sans); color: var(--ink-2); text-align: left; cursor: pointer;
+           background: var(--inset); border: 1px solid var(--line); border-top: 1px dashed var(--line-2); border-radius: 0 0 var(--r-md) var(--r-md); transition: background .2s; }
+.pl-mesh:hover { background: #fff; }
+.pl-mesh.open { border-radius: 0; }
+.pl-mesh .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-mesh .md { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.pl-mesh .md.off { background: var(--bad); }
+.pl-mesh .md.mid { background: var(--warn); }
+.pl-mesh .chev { display: grid; transition: transform .2s var(--ease); }
+.pl-mesh.open .chev { transform: rotate(90deg); }
+.pl-mesh svg { width: 14px; height: 14px; }
 .pl-node.sub { min-width: 0; padding: 9px 11px; }
 .pl-node.sub .ni { width: 30px; height: 30px; border-radius: 10px; }
 .pl-node.sub b { font-size: 13px; }
@@ -1343,6 +1356,8 @@ function placeRouterKeys(mem) {
 }
 function notPlaceRouter(keys) { return function (d) { return !(keys[String(d.mac || '').toLowerCase()] || (d.ip && keys[d.ip])); }; }
 var placeKey = '', placeDevs = { at: 0, lid: null, sig: '', list: [] }, placeManage = false;
+// which routers have their mesh list open (folded by default: the router card shows "N mesh points · all online")
+var placeMeshOpen = {};
 var placeTab = (function () { try { return localStorage.getItem('bt-ptab') || 'people'; } catch (e) { return 'people'; } })();
 function placeTabValid(t, mem) { return t === 'people' || t === 'rules' || mem.some(function (r) { return t === 'r' + r.id; }); }
 function placeMainOf(list, lid) { var mem = placeMembers(list, lid); return mem.filter(function (r) { return r.role === 'main'; })[0] || mem[0]; }
@@ -1441,7 +1456,7 @@ function renderPlace(all) {
   var others = all.filter(function (r) { return r.location_id !== lid; });
   var devs = (placeDevs.lid === lid ? placeDevs.list : []).filter(notPlaceRouter(placeRouterKeys(mem)));
   if (!placeTabValid(placeTab, mem)) placeTab = 'people';
-  var k = JSON.stringify([lid, name, placeTab, placeManage, mem.map(function (r) { var s = r.site || {}; return [r.id, r.name, r.role, routerUp(r), r.reachable, r.access, s.mode, s.upstream, s.lan, s.link]; }), others.map(function (r) { return [r.id, r.name]; }), placeDevs.lid === lid ? placeDevs.sig : '']);
+  var k = JSON.stringify([lid, name, placeTab, placeManage, mem.map(function (r) { var s = r.site || {}; return [r.id, r.name, r.role, routerUp(r), r.reachable, r.access, s.mode, s.upstream, s.lan, s.link]; }), others.map(function (r) { return [r.id, r.name]; }), placeDevs.lid === lid ? placeDevs.sig : '', JSON.stringify(placeMeshOpen)]);
   loadPlaceDevs(sel);
   if (k === placeKey) return;
   placeKey = k;
@@ -1466,12 +1481,18 @@ function renderPlace(all) {
   var nDev = function (r) { return (per[r.id] || 0) + ' device' + ((per[r.id] || 0) === 1 ? '' : 's'); };
   tops.forEach(function (r) {
     var ks = kids[r.id] || [];
-    chain += '<div class="pl-link' + (routerUp(r) ? '' : ' off') + '">' + ic('arrow') + '</div><div class="pl-group">' +
+    var mOpen = !!placeMeshOpen[r.id], mDown = ks.filter(function (n) { return !up(n); });
+    chain += '<div class="pl-link' + (routerUp(r) ? '' : ' off') + '">' + ic('arrow') + '</div><div class="pl-group' + (ks.length ? ' mesh' : '') + '">' +
       '<button type="button" class="pl-node pl-go' + (r.role === 'main' ? ' main' : '') + (placeTab === 'r' + r.id ? ' on' : '') + '" data-ptab="r' + r.id + '" title="Open ' + esc(r.name) + '">' +
       '<span class="ni">' + ic('router') + '</span><span class="nt"><b>' + esc(r.name) + '</b><span>' +
       (r.role === 'main' ? 'Main router · decides' : 'Follows ' + esc(main.name)) + '</span><span>' +
       (routerUp(r) ? nDev(r) : (r.reachable ? 'No internet' : 'Offline')) + '</span></span></button>' +
-      (ks.length ? '<div class="pl-nodes">' + ks.map(function (n) {
+      (ks.length ? '<button type="button" class="pl-mesh' + (mOpen ? ' open' : '') + '" data-pl-mesh="' + r.id + '" aria-expanded="' + mOpen + '" title="' + (mOpen ? 'Hide' : 'Show') + ' the mesh points">' +
+        ic('wifi') + '<span class="grow">' + ks.length + ' mesh point' + (ks.length === 1 ? '' : 's') + ' · ' +
+        (!mDown.length ? 'all online' : mDown.length + ' offline') + '</span>' +
+        ks.map(function (n) { return '<i class="md' + (up(n) ? '' : (n.reachable ? ' mid' : ' off')) + '" title="' + esc(n.name) + '"></i>'; }).join('') +
+        '<span class="chev">' + ic('arrow', 'sm') + '</span></button>' : '') +
+      (ks.length && mOpen ? '<div class="pl-nodes">' + ks.map(function (n) {
         var s = n.site || {};
         var via = s.link === 'mesh' ? ' · over the Wi-Fi mesh' : (s.link === 'wifi' ? ' · over Wi-Fi' : (s.link === 'cable' ? ' · by cable' : ''));
         return '<button type="button" class="pl-node pl-go sub' + (placeTab === 'r' + n.id ? ' on' : '') + '" data-ptab="r' + n.id + '" title="Open ' + esc(n.name) + '">' +
@@ -1558,6 +1579,9 @@ function renderPlace(all) {
       }
       placeScrollTo(go === 'lines' ? '[data-sec-lines="' + to.slice(1) + '"]' : '#routers');
     };
+  });
+  $$('[data-pl-mesh]', box).forEach(function (b) {
+    b.onclick = function () { var id = b.getAttribute('data-pl-mesh'); placeMeshOpen[id] = !placeMeshOpen[id]; placeKey = ''; renderPlace(lastList || []); };
   });
   var upAll = box.querySelector('[data-pl-upall]'); if (upAll) upAll.onclick = function () { placeUpdateAll(mem, upAll); };
   var rnB = box.querySelector('[data-pl-rename]'); if (rnB) rnB.onclick = function () {
