@@ -61,3 +61,42 @@ password refused; the Wi-Fi scan on Router 1 (6 networks with signal and securit
 **Not tested:** a real switch to Mode 3 of any kind, a real mesh link or roaming between two routers, a repeater joining
 a real Wi-Fi, a 128 MB router, the package on another brand, `baytaar-setup` on a fresh OpenWrt. Router 2's Wi-Fi scan
 returned nothing (its driver gave no results while serving devices; typing the name works).
+
+## 2026-12-02: Mode 3 in one step
+
+The owner asked for Mode 3 to be one thing: connect, and the router works out the rest. The three uplink buttons are
+gone from the page. Mode 3 now has:
+
+1. **Step 1, connect.** "Find Wi-Fi nearby" (pick one, enter its password) and "Connect and check", or "Check cable".
+   `POST /mode/node/probe {via, ssid, key, enc, band}` runs `node.sh probe wifi|cable` as a background job;
+   `GET /mode/node/probe` gives its progress and result. By Wi-Fi it joins that Wi-Fi for a moment (`wireless.mwprobe`,
+   `network.mwprobe`, DHCP without default route or DNS) and asks the gateway. By cable it asks the gateway of every
+   connection that has one (the internet port, or the home ports when it is already a node).
+2. **What it finds:**
+
+   | | Baytaar router | anything else |
+   |---|---|---|
+   | Wi-Fi | it hands over its mesh (`POST /mesh/join {via: wifi}`), turning Mesh for nodes on by itself if it was off; this router links over the 802.11s mesh instead of as a Wi-Fi device (uplink mesh) | wireless bridge (uplink repeater) |
+   | cable | its Wi-Fi name and password; fast roaming is switched on there too (uplink cable) | plain access point on that network (uplink cable), keeping this router's own Wi-Fi |
+
+   A Baytaar router with older software (it has `/ping` but no `/mesh/hello`) is treated as "anything else", and the
+   page says to update it. The guest Wi-Fi of a Baytaar router is refused, with the advice to use its main Wi-Fi.
+3. **Step 2, one question:** the same Wi-Fi name and password as the other router (one Wi-Fi, phones move between them),
+   or its own. Then "Make this a node": `POST /mode/node {from_probe: 1, own, ssid, key}` takes the settings the check
+   saved (`/tmp/mwadmin/nodeprobe/node.env`, readable by root only) to the usual switch with the 90-second rollback.
+
+**The other router's side** (`cgi-bin/mwadmin`, `node.sh node_public`): `GET /mesh/hello` (is this Baytaar, its name, has
+5 GHz, mesh ready; no secrets) and `POST /mesh/join` (Wi-Fi name and password, mesh name, mesh password, channel). They
+need no password, but answer only devices on that router's own home network: not the guest network, not the website
+tunnel, not the router itself. A router owner can stop it with **Let new nodes join by themselves** (Operating mode,
+Mesh for nodes; `mwadmin.mesh.autojoin=0`). Every join is logged and added to the router's events.
+
+**By cable and mesh together:** a cable node gets the same Wi-Fi with fast roaming (802.11r/v), so phones move between
+the routers. It does not also run the 802.11s link: a cable and a mesh link between the same two routers would make a
+loop.
+
+Mesh for nodes on the other router now only switches on fast roaming for its own Wi-Fi (`node_roaming_on`); before, it
+also turned on Wi-Fi that was switched off.
+
+Tested on the PC with stand-ins for uci, ubus, curl and jsonfilter (40 checks); the gateway lookup and the address check
+were tried read-only on Router 1. Not yet tried between two real routers.

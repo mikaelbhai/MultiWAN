@@ -93,8 +93,8 @@ node_mesh_root() {         # <on 1|0> <mesh id> <mesh password> <channel>
     if [ "$1" = "1" ]; then
         [ ${#3} -ge 8 ] || { json_error "The mesh password needs at least 8 characters."; return 1; }
         node_pkg mesh || { json_error "Could not install the Wi-Fi mesh software (wpad-mesh-mbedtls). Is the router online?"; return 1; }
-        local s ssid key; s=$(node_ap_ifaces | head -n1); ssid=$(uci -q get wireless.$s.ssid); key=$(uci -q get wireless.$s.key)
-        node_wifi_align "$ssid" ""
+        # fast roaming on this router's own Wi-Fi (its name, password and on/off stay as they are)
+        node_roaming_on
         node_mesh_iface "$2" "$3" "$4" || { json_error "This router has no 5 GHz radio for the mesh."; return 1; }
         uci set mwadmin.mesh='mesh'; uci set mwadmin.mesh.enabled='1'; uci set mwadmin.mesh.id="$2"; uci set mwadmin.mesh.channel="${4:-36}"
     else
@@ -108,7 +108,7 @@ node_mesh_root() {         # <on 1|0> <mesh id> <mesh password> <channel>
 
 node_mesh_get() {
     local s r; s=$(node_ap_ifaces | head -n1); r=$(node_radio_of_band 5g)
-    json_ok "$(jbool enabled "$([ "$(uci -q get mwadmin.mesh.enabled)" = 1 ] && [ -n "$(uci -q get wireless.mwmesh)" ] && echo 1 || echo 0)"),$(jstr id "$(uci -q get wireless.mwmesh.mesh_id)"),$(jstr key "$(uci -q get wireless.mwmesh.key)"),$(jstr channel "$(uci -q get wireless.${r:-x}.channel)"),$(jstr ssid "$(uci -q get wireless.$s.ssid)"),$(jbool roaming "$([ "$(uci -q get wireless.$s.ieee80211r)" = 1 ] && echo 1 || echo 0)"),$(jbool has_5g "$([ -n "$r" ] && echo 1 || echo 0)"),$(jbool mesh_software "$(node_has_mesh && echo 1 || echo 0)"),$(jnum peers "$(node_mesh_peers)")"
+    json_ok "$(jbool enabled "$([ "$(uci -q get mwadmin.mesh.enabled)" = 1 ] && [ -n "$(uci -q get wireless.mwmesh)" ] && echo 1 || echo 0)"),$(jstr id "$(uci -q get wireless.mwmesh.mesh_id)"),$(jstr key "$(uci -q get wireless.mwmesh.key)"),$(jstr channel "$(uci -q get wireless.${r:-x}.channel)"),$(jstr ssid "$(uci -q get wireless.$s.ssid)"),$(jbool roaming "$([ "$(uci -q get wireless.$s.ieee80211r)" = 1 ] && echo 1 || echo 0)"),$(jbool has_5g "$([ -n "$r" ] && echo 1 || echo 0)"),$(jbool mesh_software "$(node_has_mesh && echo 1 || echo 0)"),$(jnum peers "$(node_mesh_peers)"),$(jbool autojoin "$([ "$(uci -q get mwadmin.mesh.autojoin)" = 0 ] && echo 0 || echo 1)")"
 }
 
 # how many other mesh points this router hears now (every mesh interface)
@@ -182,3 +182,286 @@ node_scan() {
         { printf "%s{\"ssid\":%s,\"channel\":%d,\"band\":\"%s\",\"signal\":%d,\"security\":%s,\"label\":%s}", (NR > 1 ? "," : ""), q($1), $2, ($2 + 0 > 14 ? "5g" : "2g"), $3, q($4), q($5) }' "$MW_RUN/scan.tsv"
     printf ']}\n'
 }
+
+# ---- one-step Mode 3: connect, find out what is on the other end, then switch (Dec 2 2026) --------------------------------
+# The node is first connected to the other router, by Wi-Fi (picked from "Find Wi-Fi nearby" or typed) or by cable
+# ("Check cable"). node_probe (a background job) then asks the router at the other end:
+#   Baytaar router, by Wi-Fi  -> it hands over its mesh (turning "Mesh for nodes" on by itself if it was off); this
+#                                router then links over the 802.11s mesh instead of as a Wi-Fi device (uplink mesh)
+#   Baytaar router, by cable  -> its Wi-Fi name and password; fast roaming is switched on there (uplink cable)
+#   anything else, by Wi-Fi   -> a plain wireless bridge (uplink repeater)
+#   anything else, by cable   -> a plain access point on that network (uplink cable)
+# The one question left: the same Wi-Fi name and password as the other router (one Wi-Fi, phones move between them), or
+# its own. The answer goes to the usual switch (modeswitch.sh to-node, 90 s rollback) from $NODE_PROBE_DIR/node.env.
+#
+# The other end answers GET /mesh/hello and POST /mesh/join without a password (cgi-bin/mwadmin), but only to devices on
+# its own home network (not the guest network, not the website tunnel), and only while mwadmin.mesh.autojoin is not 0.
+NODE_PROBE_DIR="$MW_RUN/nodeprobe"
+
+node_rand() { head -c 48 /dev/urandom 2>/dev/null | md5sum | tr -dc 'a-f0-9' | cut -c1-"$1"; }
+
+# Fast roaming on this router's own main Wi-Fi, without turning anything on or renaming it (the mesh root side)
+node_roaming_on() {
+    local s ssid changed=0
+    for s in $(node_ap_ifaces); do
+        [ "$(uci -q get wireless.$s.network)" = "lan" ] || continue
+        ssid=$(uci -q get wireless.$s.ssid)
+        [ "$(uci -q get wireless.$s.ieee80211r)" = "1" ] && [ "$(uci -q get wireless.$s.mobility_domain)" = "$(node_md "$ssid")" ] && continue
+        uci set wireless.$s.ieee80211r='1'
+        uci set wireless.$s.mobility_domain="$(node_md "$ssid")"
+        uci set wireless.$s.ft_over_ds='0'
+        uci set wireless.$s.ft_psk_generate_local='1'
+        uci set wireless.$s.bss_transition='1'
+        changed=1
+    done
+    [ $changed = 1 ]
+}
+
+# ---- the other end (any Baytaar router) ---------------------------------------------------------------------------------
+node_ip2n() { local IFS=.; set -- $1; echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 )); }
+node_from_lan() {          # <address>: true when it is a device on this router's home network (not this router itself)
+    local a="$1" st ip pre self
+    case "$a" in ''|127.*|*:*) return 1 ;; esac
+    st=$(ubus call network.interface.lan status 2>/dev/null)
+    ip=$(printf '%s' "$st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+    pre=$(printf '%s' "$st" | jsonfilter -e '@["ipv4-address"][0].mask' 2>/dev/null)
+    [ -n "$ip" ] || { ip=$(uci -q get network.lan.ipaddr | cut -d/ -f1); pre=24; }
+    case "$pre" in ''|*[!0-9]*) pre=24 ;; esac
+    [ "$a" = "$ip" ] && return 1
+    [ $(( $(node_ip2n "$a") >> (32 - pre) )) -eq $(( $(node_ip2n "$ip") >> (32 - pre) )) ]
+}
+
+node_mesh_ready() { [ -n "$(uci -q get wireless.mwmesh)" ] && [ "$(uci -q get wireless.mwmesh.disabled)" != "1" ] && node_has_mesh; }
+
+node_hello() {
+    local s; s=$(node_ap_ifaces | head -n1)
+    json_ok "$(jbool baytaar 1),$(jstr name "$(uci -q get system.@system[0].hostname)"),$(jstr mode "$(cat /etc/mwadmin/mode 2>/dev/null || echo router)"),$(jstr ssid "$(uci -q get wireless.$s.ssid)"),$(jbool has_5g "$(node_radio_of_band 5g >/dev/null && echo 1 || echo 0)"),$(jbool mesh_ready "$(node_mesh_ready && echo 1 || echo 0)"),$(jbool autojoin "$([ "$(uci -q get mwadmin.mesh.autojoin)" = 0 ] && echo 0 || echo 1)")"
+}
+
+node_join() {              # <via wifi|cable> <from address>
+    local via="$1" s ssid key enc id mkey ch r name
+    name=$(uci -q get system.@system[0].hostname)
+    [ "$(uci -q get mwadmin.mesh.autojoin)" = "0" ] && { json_error "$name does not let new nodes join by themselves. On $name, turn on Let new nodes join by themselves (Operating mode, Mesh for nodes)."; return; }
+    s=$(node_ap_ifaces | head -n1)
+    ssid=$(uci -q get wireless.$s.ssid); key=$(uci -q get wireless.$s.key); enc=$(uci -q get wireless.$s.encryption)
+    id=""; mkey=""; ch=""
+    if [ "$via" = "wifi" ]; then
+        r=$(node_radio_of_band 5g) || { json_error "$name has no 5 GHz radio, so it cannot run a mesh."; return; }
+        if [ -n "$(uci -q get wireless.mwmesh)" ]; then
+            id=$(uci -q get wireless.mwmesh.mesh_id); mkey=$(uci -q get wireless.mwmesh.key); ch=$(uci -q get wireless.$r.channel)
+        else
+            # Mesh for nodes was off: turn it on now (in the background: the first time it installs the mesh software)
+            id=$(uci -q get mwadmin.mesh.id); mkey=$(uci -q get mwadmin.mesh.key); ch=$(uci -q get mwadmin.mesh.channel)
+            [ -n "$id" ] || id="baytaar-mesh-$(node_rand 4)"
+            [ ${#mkey} -ge 8 ] || mkey=$(node_rand 16)
+            case "$ch" in ''|*[!0-9]*) ch=$(uci -q get wireless.$r.channel) ;; esac
+            case "$ch" in ''|*[!0-9]*) ch=36 ;; esac
+            uci set mwadmin.mesh='mesh'; uci set mwadmin.mesh.id="$id"; uci set mwadmin.mesh.key="$mkey"; uci set mwadmin.mesh.channel="$ch"
+            uci commit mwadmin
+            mkdir -p "$MW_RUN/locks"
+            ( MID="$id" MKEY="$mkey" MCH="$ch" setsid sh -c '. /usr/lib/mwadmin/node.sh; lock_acquire meshroot || exit 0; node_mesh_root 1 "$MID" "$MKEY" "$MCH" >/dev/null 2>&1; lock_release meshroot' </dev/null >/dev/null 2>&1 & ) &
+            log "mesh for nodes turned on by itself: a new node asked from $2"
+        fi
+    else
+        # by cable: the same Wi-Fi with fast roaming on both, so phones move between them
+        node_roaming_on && { uci commit wireless; ( sleep 1; wifi reload ) >/dev/null 2>&1 & }
+    fi
+    log "a new node joins by $via from $2"
+    sh /usr/lib/mwadmin/events.sh add sys info "A new node joined by $via from $2" >/dev/null 2>&1
+    json_ok "$(jstr name "$name"),$(jstr ssid "$ssid"),$(jstr key "$key"),$(jstr encryption "$enc"),$(jstr mesh_id "$id"),$(jstr mesh_key "$mkey"),$(jstr channel "$ch")"
+}
+
+node_public() {            # <route> <method>: the two calls a new node makes (cgi-bin/mwadmin, no password)
+    node_from_lan "$REMOTE_ADDR" || { json_error "Only routers on this network can ask this."; return; }
+    case "$1:$2" in
+        /mesh/hello:GET)  node_hello ;;
+        /mesh/join:POST)  node_join "$(bodyval via)" "$REMOTE_ADDR" ;;
+        *)                json_error "Unknown request." ;;
+    esac
+}
+
+# ---- the new node ---------------------------------------------------------------------------------------------------------
+node_gws() {               # "<interface> <device> <gateway>" for every interface that is up and has a gateway (used or not)
+    local i st dev gw
+    for i in $(ubus list 'network.interface.*' 2>/dev/null | sed 's/^network\.interface\.//'); do
+        case "$i" in loopback|*6) continue ;; esac
+        st=$(ubus call network.interface.$i status 2>/dev/null) || continue
+        case "$st" in *'"up": true'*|*'"up":true'*) ;; *) continue ;; esac
+        dev=$(printf '%s' "$st" | jsonfilter -e '@.l3_device' 2>/dev/null)
+        gw=$(printf '%s' "$st" | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -n1)
+        [ -n "$gw" ] || gw=$(printf '%s' "$st" | jsonfilter -e '@.inactive.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -n1)
+        [ -n "$dev" ] && [ -n "$gw" ] && [ "$gw" != "0.0.0.0" ] && echo "$i $dev $gw"
+    done
+}
+
+node_ask() {               # <device> <gateway> -> PB_KIND baytaar|old|other, PB_NAME
+    local h
+    PB_KIND=other; PB_NAME=""
+    h=$(curl -s -m 6 --interface "$1" "http://$2/cgi-bin/mwadmin/mesh/hello" 2>/dev/null)
+    case "$h" in
+        *'"baytaar":true'*) PB_KIND=baytaar; PB_NAME=$(printf '%s' "$h" | jsonfilter -e '@.name' 2>/dev/null); return ;;
+        *'Only routers on this network'*) PB_KIND=refused; return ;;
+    esac
+    h=$(curl -s -m 6 --interface "$1" "http://$2/cgi-bin/mwadmin/ping" 2>/dev/null)
+    case "$h" in *'"service":"mwadmin"'*) PB_KIND=old ;; esac
+}
+
+node_jv() { printf '%s' "$1" | jsonfilter -e "@.$2" 2>/dev/null; }
+
+node_pstate() {            # <state> <message> [kind] [name] [ssid]: the probe result the page shows
+    mkdir -p "$NODE_PROBE_DIR"
+    printf '{%s,%s,%s,%s,%s,%s,%s}\n' "$(jstr state "$1")" "$(jstr message "$2")" "$(jstr via "$PB_VIA")" "$(jstr kind "$3")" \
+        "$(jstr name "$4")" "$(jstr ssid "$5")" "$(jstr own_ssid "$(uci -q get wireless.$(node_ap_ifaces | head -n1).ssid)")" > "$NODE_PROBE_DIR/result.json"
+}
+
+node_env() {               # NAME value ... -> node.env (single-quoted values, only root can read it)
+    local f="$NODE_PROBE_DIR/node.env"
+    ( umask 077; : > "$f" )
+    while [ $# -ge 2 ]; do printf "%s='%s'\n" "$1" "$(printf '%s' "$2" | sed "s/'/'\\\\''/g")" >> "$f"; shift 2; done
+}
+
+node_probe_cleanup() {
+    uci -q delete wireless.mwprobe; uci -q delete network.mwprobe
+    [ -n "$PB_RADIO_OFF" ] && uci set wireless.$PB_RADIO_OFF.disabled='1'
+    uci commit wireless; uci commit network
+    /etc/init.d/network reload >/dev/null 2>&1; wifi reload >/dev/null 2>&1
+}
+
+node_probe() {             # <wifi|cable>; Wi-Fi details in $NODE_PROBE_DIR/req.env (PR_SSID PR_KEY PR_ENC PR_BAND)
+    PB_VIA="$1"; PB_RADIO_OFF=""
+    mkdir -p "$NODE_PROBE_DIR"; rm -f "$NODE_PROBE_DIR/node.env"
+    local dev gw r band j line found="" cur_ssid cur_key i
+    cur_ssid=$(uci -q get wireless.$(node_ap_ifaces | head -n1).ssid); cur_key=$(uci -q get wireless.$(node_ap_ifaces | head -n1).key)
+    if [ "$PB_VIA" = "wifi" ]; then
+        PR_SSID=""; PR_KEY=""; PR_ENC=psk2; PR_BAND=""
+        [ -f "$NODE_PROBE_DIR/req.env" ] && . "$NODE_PROBE_DIR/req.env"
+        [ -n "$PR_SSID" ] || { node_pstate failed "Choose or type the Wi-Fi to connect to."; return 1; }
+        band="$PR_BAND"
+        [ -n "$band" ] || band=$(awk -F'\t' -v s="$PR_SSID" '$1 == s { print ($2 + 0 > 14 ? "5g" : "2g"); exit }' "$MW_RUN/scan.tsv" 2>/dev/null)
+        r=$(node_radio_of_band "${band:-2g}") || r=$(node_radio_of_band 2g) || r=$(node_radio_of_band 5g) || { node_pstate failed "This router has no Wi-Fi radio."; return 1; }
+        node_pstate checking "Connecting to $PR_SSID…"
+        [ "$(uci -q get wireless.$r.disabled)" = "1" ] && { PB_RADIO_OFF=$r; uci set wireless.$r.disabled='0'; }
+        uci set wireless.mwprobe='wifi-iface'
+        uci set wireless.mwprobe.device="$r"
+        uci set wireless.mwprobe.mode='sta'
+        uci set wireless.mwprobe.ssid="$PR_SSID"
+        uci set wireless.mwprobe.encryption="${PR_ENC:-psk2}"
+        if [ "${PR_ENC:-psk2}" = "none" ]; then uci -q delete wireless.mwprobe.key; else uci set wireless.mwprobe.key="$PR_KEY"; fi
+        uci set wireless.mwprobe.network='mwprobe'
+        uci set network.mwprobe='interface'; uci set network.mwprobe.proto='dhcp'
+        uci set network.mwprobe.defaultroute='0'; uci set network.mwprobe.peerdns='0'
+        uci commit wireless; uci commit network
+        /etc/init.d/network reload >/dev/null 2>&1; wifi reload >/dev/null 2>&1
+        i=0; line=""
+        while [ $i -lt 45 ]; do
+            line=$(node_gws | awk '$1 == "mwprobe"' | head -n1)
+            [ -n "$line" ] && break
+            sleep 3; i=$((i + 3))
+        done
+        if [ -z "$line" ]; then
+            node_probe_cleanup
+            node_pstate failed "Could not connect to $PR_SSID. Check the password, or move this router closer to it."
+            return 1
+        fi
+        dev=$(echo "$line" | cut -d' ' -f2); gw=$(echo "$line" | cut -d' ' -f3)
+        node_pstate checking "Connected to $PR_SSID. Checking whether it is a Baytaar router…"
+        node_ask "$dev" "$gw"
+        if [ "$PB_KIND" = "baytaar" ]; then
+            j=$(curl -s -m 20 --interface "$dev" -H 'Content-Type: application/json' -d '{"via":"wifi"}' "http://$gw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
+            if [ "$(node_jv "$j" ok)" = "true" ] && [ -n "$(node_jv "$j" mesh_id)" ]; then
+                node_pstate checking "$PB_NAME is a Baytaar router. Waiting for its mesh…"
+                i=0
+                while [ $i -lt 150 ]; do    # the first time, the other router installs the mesh software (about a minute)
+                    case "$(curl -s -m 6 --interface "$dev" "http://$gw/cgi-bin/mwadmin/mesh/hello" 2>/dev/null)" in *'"mesh_ready":true'*) break ;; esac
+                    sleep 5; i=$((i + 5))
+                done
+                node_env NODE_UPLINK mesh NODE_SSID "$(node_jv "$j" ssid)" NODE_KEY "$(node_jv "$j" key)" \
+                    NODE_MESH_ID "$(node_jv "$j" mesh_id)" NODE_MESH_KEY "$(node_jv "$j" mesh_key)" NODE_CHANNEL "$(node_jv "$j" channel)"
+                node_probe_cleanup
+                if [ $i -ge 150 ]; then
+                    node_pstate done "$PB_NAME is a Baytaar router, but its mesh is not on yet (it may still be installing). You can switch now; the link comes up once it is." baytaar "$PB_NAME" "$(node_jv "$j" ssid)"
+                else
+                    node_pstate done "$PB_NAME is a Baytaar router. This router joins its Wi-Fi mesh (5 GHz) instead of connecting as a Wi-Fi device." baytaar "$PB_NAME" "$(node_jv "$j" ssid)"
+                fi
+                return 0
+            fi
+            node_probe_cleanup
+            node_pstate failed "$PB_NAME is a Baytaar router, but it did not hand over its mesh: $(node_jv "$j" error)" baytaar "$PB_NAME"
+            return 1
+        fi
+        node_probe_cleanup
+        if [ "$PB_KIND" = "refused" ]; then
+            node_pstate failed "$PR_SSID is the guest Wi-Fi of a Baytaar router (or a network it does not share). Connect to its main Wi-Fi instead." refused "" "$PR_SSID"
+            return 1
+        fi
+        node_env NODE_UPLINK repeater NODE_REP_BAND "${band:-2g}" NODE_REP_SSID "$PR_SSID" NODE_REP_KEY "$PR_KEY" NODE_REP_ENC "${PR_ENC:-psk2}" NODE_SSID "" NODE_KEY ""
+        if [ "$PB_KIND" = "old" ]; then
+            node_pstate done "This is a Baytaar router with older software: update it to use the mesh. Until then this router repeats $PR_SSID (wireless bridge)." old "" "$PR_SSID"
+        else
+            node_pstate done "Not a Baytaar router. This router repeats $PR_SSID (wireless bridge); devices get their addresses from it." other "" "$PR_SSID"
+        fi
+        return 0
+    fi
+
+    # by cable: every connection that has a gateway (the internet port, or the home ports of a node)
+    node_pstate checking "Checking the cable…"
+    local kind=none name="" gdev="" ggw=""
+    for line in $(node_gws | tr ' ' '|'); do
+        dev=$(echo "$line" | cut -d'|' -f2); gw=$(echo "$line" | cut -d'|' -f3)
+        node_ask "$dev" "$gw"
+        case "$PB_KIND" in
+            baytaar) kind=baytaar; name="$PB_NAME"; gdev="$dev"; ggw="$gw"; break ;;
+            refused) kind=refused ;;
+            old)     [ "$kind" = "refused" ] || kind=old ;;
+            *)       [ "$kind" = "none" ] && kind=other ;;
+        esac
+    done
+    case "$kind" in
+        refused) node_pstate failed "The cable goes to a Baytaar router, but not to its home network (its internet port or guest network?). Plug it into one of its home (LAN) ports and press Check cable again." refused; return 1 ;;
+        none)    node_pstate failed "Nothing found on the cable. Plug the cable from the other router into this router's internet (WAN) port, wait a few seconds and press Check cable again."; return 1 ;;
+        baytaar) j=$(curl -s -m 20 --interface "$gdev" -H 'Content-Type: application/json' -d '{"via":"cable"}' "http://$ggw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
+                 if [ "$(node_jv "$j" ok)" != "true" ]; then node_pstate failed "$name is a Baytaar router, but it did not answer: $(node_jv "$j" error)" baytaar "$name"; return 1; fi
+                 node_env NODE_UPLINK cable NODE_SSID "$(node_jv "$j" ssid)" NODE_KEY "$(node_jv "$j" key)"
+                 node_pstate done "Connected by cable to $name, a Baytaar router. Both get the same Wi-Fi with fast roaming, so phones move between them by themselves." baytaar "$name" "$(node_jv "$j" ssid)" ;;
+        *)       node_env NODE_UPLINK cable NODE_SSID "$cur_ssid" NODE_KEY "$cur_key"
+                 if [ "$kind" = "old" ]; then
+                     node_pstate done "The cable goes to a Baytaar router with older software: update it to share its Wi-Fi. Until then this router is a plain access point on its network." old "" "$cur_ssid"
+                 else
+                     node_pstate done "The cable goes to a router that is not a Baytaar router. This router becomes a plain access point on its network." other "" "$cur_ssid"
+                 fi ;;
+    esac
+    return 0
+}
+
+api_node_probe_get() {
+    local running=0
+    [ -f "$JOB_DIR/title" ] && grep -q "Checking the connection" "$JOB_DIR/title" 2>/dev/null && job_running && running=1
+    if [ -s "$NODE_PROBE_DIR/result.json" ]; then
+        printf '{"ok":true,"running":%s,"result":%s}\n' "$([ $running = 1 ] && echo true || echo false)" "$(cat "$NODE_PROBE_DIR/result.json")"
+    else
+        printf '{"ok":true,"running":%s,"result":null}\n' "$([ $running = 1 ] && echo true || echo false)"
+    fi
+}
+
+api_node_probe_start() {   # body: via wifi|cable, ssid, key, enc, band
+    local via; via=$(bodyval via)
+    case "$via" in wifi|cable) ;; *) json_error "via must be wifi or cable."; return ;; esac
+    mkdir -p "$NODE_PROBE_DIR"; rm -f "$NODE_PROBE_DIR/result.json" "$NODE_PROBE_DIR/node.env"
+    if [ "$via" = "wifi" ]; then
+        local ssid key enc band; ssid=$(bodyval ssid); key=$(bodyval key); enc=$(bodyval enc); band=$(bodyval band)
+        [ -n "$ssid" ] || { json_error "Choose or type the Wi-Fi to connect to."; return; }
+        case "$enc" in none|sae|psk2) ;; *) enc=psk2 ;; esac
+        case "$band" in 2g|5g) ;; *) band="" ;; esac
+        [ "$enc" = "none" ] || [ ${#key} -ge 8 ] || { json_error "Enter that Wi-Fi's password (8 characters or more)."; return; }
+        ( umask 077; printf "PR_SSID=%s\nPR_KEY=%s\nPR_ENC=%s\nPR_BAND=%s\n" "$(shq "$ssid")" "$(shq "$key")" "$enc" "$band" > "$NODE_PROBE_DIR/req.env" )
+    fi
+    job_start "Checking the connection ($via)" "sh /usr/lib/mwadmin/node.sh probe $via" || return
+    json_ok "$(jstr message "$([ "$via" = wifi ] && echo 'Connecting and checking (up to a minute). The Wi-Fi of this router may blink once.' || echo 'Checking the cable…')")"
+}
+
+case "${0##*/}" in
+    node.sh)
+        case "$1" in
+            probe) node_probe "$2" ;;
+        esac ;;
+esac

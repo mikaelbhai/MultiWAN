@@ -203,6 +203,9 @@ case "$ROUTE" in
     /login)  [ "$METHOD" = "POST" ] || fail "POST required." "405 Method Not Allowed"; do_login ;;
     /logout) do_logout ;;
     /ping)   send_headers; json_ok "$(jstr service mwadmin)"; exit 0 ;;
+    # one-step Mode 3: a new node on this router's home network asks what this is and for its mesh (lib/node.sh
+    # node_public: only devices on the home network, not the guest network or the website tunnel)
+    /mesh/hello|/mesh/join) . /usr/lib/mwadmin/node.sh; send_headers; node_public "$ROUTE" "$METHOD"; exit 0 ;;
 esac
 
 # Portal token: lets the owner's website relay (which has already

@@ -84,9 +84,19 @@ shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 api_mode_node() {
     local f="$MW_RUN/node.req" k
     umask 077; : > "$f"
-    for k in uplink ssid key mesh_id mesh_key channel rep_band rep_ssid rep_key rep_enc; do
-        printf 'NODE_%s=%s\n' "$(echo "$k" | tr 'a-z' 'A-Z')" "$(shq "$(bodyval "$k")")" >> "$f"
-    done
+    if [ "$(bodyval from_probe)" = "1" ]; then
+        # one-step Mode 3: what "Connect and check" / "Check cable" found (node.sh node_probe), plus the one choice:
+        # the same Wi-Fi name and password as the other router, or this router's own (own=1 with ssid and key)
+        [ -s "$NODE_PROBE_DIR/node.env" ] || { rm -f "$f"; json_error "Connect and check first."; return; }
+        cat "$NODE_PROBE_DIR/node.env" > "$f"
+        if [ "$(bodyval own)" = "1" ]; then
+            printf 'NODE_SSID=%s\nNODE_KEY=%s\n' "$(shq "$(bodyval ssid)")" "$(shq "$(bodyval key)")" >> "$f"
+        fi
+    else
+        for k in uplink ssid key mesh_id mesh_key channel rep_band rep_ssid rep_key rep_enc; do
+            printf 'NODE_%s=%s\n' "$(echo "$k" | tr 'a-z' 'A-Z')" "$(shq "$(bodyval "$k")")" >> "$f"
+        done
+    fi
     sh /usr/lib/mwadmin/modeswitch.sh to-node "$f"
     rm -f "$f"
 }
@@ -2985,7 +2995,10 @@ api_dispatch() {
         /hardware:GET)            sh /usr/lib/mwadmin/hwdetect.sh json ;;
         /wifi/scan:GET)           node_scan ;;
         /wifi/mesh:GET)           node_mesh_get ;;
-        /wifi/mesh:POST)          node_mesh_root "$(bodyval enabled)" "$(bodyval mesh_id)" "$(bodyval mesh_key)" "$(bodyval channel)" ;;
+        /wifi/mesh:POST)          case "$(bodyval autojoin)" in 0|1) uci set mwadmin.mesh='mesh'; uci set mwadmin.mesh.autojoin="$(bodyval autojoin)"; uci commit mwadmin ;; esac
+                                  node_mesh_root "$(bodyval enabled)" "$(bodyval mesh_id)" "$(bodyval mesh_key)" "$(bodyval channel)" ;;
+        /mode/node/probe:GET)     api_node_probe_get ;;
+        /mode/node/probe:POST)    api_node_probe_start ;;
         /mode/router2:POST)       sh /usr/lib/mwadmin/modeswitch.sh to-router2 "$(bodyval dhcp)" "$(bodyval lan_ip)" "$(bodyval lan_mask)" "$(bodyval bridge_all)" "$(bodyval proto)" "$(bodyval ipaddr)" "$(bodyval netmask)" "$(bodyval gateway)" ;;
         /mode/router:POST)        sh /usr/lib/mwadmin/modeswitch.sh to-router ;;
         /mode/confirm:POST)       sh /usr/lib/mwadmin/modeswitch.sh confirm ;;

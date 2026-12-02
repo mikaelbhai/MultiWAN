@@ -2569,7 +2569,7 @@ views.mode = function () {
       '<div class="mode-tiles" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px">' +
         tile('router', 'Mode 1', 'Main router', 'Multi-WAN: lines, failover, everything') +
         tile('router2', 'Mode 2', 'Router 2', 'Its own network behind the main router') +
-        tile('node', 'Mode 3', 'Node', 'Extends Router 2’s Wi-Fi: cable, mesh or repeater') +
+        tile('node', 'Mode 3', 'Node', 'Extends another router’s Wi-Fi: connect it, it does the rest') +
       '</div>' +
 
       '<div id="f-router2" class="mode-form" hidden style="margin-top:16px">' +
@@ -2579,30 +2579,23 @@ views.mode = function () {
       '</div>' +
 
       '<div id="f-node" class="mode-form" hidden style="margin-top:16px">' +
-        '<div class="btn-row" role="group" id="n-up" style="margin:0 0 12px">' +
-          '<button class="btn btn-sm btn-primary" data-up="cable">By cable</button><button class="btn btn-sm" data-up="mesh">Wi-Fi mesh</button><button class="btn btn-sm" data-up="repeater">Repeat any Wi-Fi</button></div>' +
-        '<p class="hint" id="n-up-hint"></p>' +
-        '<div id="n-rep" hidden>' +
-          '<div class="btn-row"><button class="btn" id="n-scan">Scan for Wi-Fi nearby</button> <span class="hint" id="n-scan-msg"></span></div>' +
-          '<div id="n-scan-list" style="margin:8px 0"></div>' +
-          '<div class="form-row">' + f('n-rssid', 'Wi-Fi to repeat (name)', '') +
-            '<label class="field"><span>Security</span><select id="n-renc"><option value="psk2">WPA2 / WPA3 password</option><option value="sae">WPA3 only</option><option value="none">Open (no password)</option></select></label></div>' +
-          '<div class="form-row"><label class="field"><span>Its password</span><input type="password" id="n-rkey" autocomplete="off"></label>' +
-            '<label class="field"><span>Band</span><select id="n-rband"><option value="5g">5 GHz (faster)</option><option value="2g">2.4 GHz (reaches further)</option></select></label></div>' +
-          '<label class="switch"><input type="checkbox" id="n-same" checked><span class="track"></span><span>Repeat it under the same name and password (devices move between them by themselves)</span></label>' +
-        '</div>' +
-        '<div id="n-wifi">' +
-          '<div class="form-row">' + f('n-ssid', 'Router 2’s Wi-Fi name', '') +
-            '<label class="field"><span>Router 2’s Wi-Fi password</span><input type="password" id="n-key" autocomplete="off"></label></div>' +
-          '<p class="hint" id="n-wifi-hint">This node broadcasts exactly this, with fast roaming, so it is one Wi-Fi with Router 2.</p>' +
-        '</div>' +
-        '<div id="n-mesh" hidden>' +
-          '<div class="form-row">' + f('n-mid', 'Mesh name', '') +
-            '<label class="field"><span>Mesh password</span><input type="password" id="n-mkey" autocomplete="off"></label>' + f('n-mch', '5 GHz channel', '36') + '</div>' +
-          '<p class="hint">Copy these from Router 2: Operating mode, <b>Mesh for nodes</b>. Every member of the mesh must use the same channel.</p>' +
+        '<p class="hint" style="margin-top:0"><b>Step 1.</b> Connect this router to the other router, by Wi-Fi or by cable. It then finds out the rest by itself: ' +
+          'a Baytaar router hands over its mesh, anything else is simply repeated.</p>' +
+        '<div class="btn-row"><button class="btn" id="n-scan">Find Wi-Fi nearby</button> <button class="btn" id="n-cable">Check cable</button> <span class="hint" id="n-scan-msg"></span></div>' +
+        '<div id="n-scan-list" style="margin:8px 0"></div>' +
+        '<div class="form-row">' + f('n-rssid', 'Wi-Fi name', '') +
+          '<label class="field"><span>Its password</span><input type="password" id="n-rkey" autocomplete="off"></label></div>' +
+        '<input type="hidden" id="n-renc" value="psk2"><input type="hidden" id="n-rband" value="">' +
+        '<button class="btn btn-primary" id="n-connect">Connect and check</button>' +
+        '<div id="n-result" style="margin-top:12px"></div>' +
+        '<div id="n-name" hidden style="margin-top:8px">' +
+          '<p class="hint" style="margin:0 0 6px"><b>Step 2.</b> The Wi-Fi this router broadcasts:</p>' +
+          '<label style="display:block;margin:4px 0"><input type="radio" name="n-same" value="same" checked> <span id="n-same-label">The same name and password</span></label>' +
+          '<label style="display:block;margin:4px 0"><input type="radio" name="n-same" value="own"> Its own name and password</label>' +
+          '<div class="form-row" id="n-own" hidden>' + f('n-ssid', 'Wi-Fi name', '') +
+            '<label class="field"><span>Wi-Fi password</span><input type="password" id="n-key" autocomplete="off"></label></div>' +
         '</div>' +
       '</div>' +
-
       '<div id="f-router" class="mode-form" hidden style="margin-top:16px"><p class="hint">Restores the saved main-router setup: lines, failover, firewall and DHCP.</p></div>' +
       '<button class="btn btn-danger" id="m-go" style="margin-top:14px">Switch</button>' +
     '</div></div>' +
@@ -2621,28 +2614,59 @@ views.mode = function () {
     $$('.mode-tile').forEach(function (b) { var on = b.getAttribute('data-mode') === m; b.style.outline = on ? '2px solid var(--accent)' : 'none'; b.style.background = on ? 'var(--accent-soft)' : 'var(--surface)'; });
     ['router', 'router2', 'node'].forEach(function (x) { $('#f-' + x).hidden = x !== m; });
     $('#m-go').textContent = m === cur && m !== 'node' ? 'Apply change' : (m === 'router' ? 'Switch back to Mode 1' : (m === 'router2' ? 'Make this Router 2' : 'Make this a node'));
-    $('#m-go').disabled = m === 'router' && cur === 'router';
-  }
-  function up(u) {
-    uplink = u;
-    $$('#n-up button').forEach(function (b) { b.classList.toggle('btn-primary', b.getAttribute('data-up') === u); });
-    $('#n-rep').hidden = u !== 'repeater'; $('#n-mesh').hidden = u !== 'mesh';
-    $('#n-wifi').hidden = u === 'repeater' && $('#n-same').checked;
-    $('#n-up-hint').innerHTML = u === 'cable' ? 'Plug any port of this router into Router 2 (or a switch behind it). Simplest and fastest.'
-      : u === 'mesh' ? 'No cable: this node links to Router 2 over 5 GHz Wi-Fi. Turn on <b>Mesh for nodes</b> on Router 2 first, then place this node where Router 2’s Wi-Fi is still good.'
-      : 'Joins any Wi-Fi nearby as a device and boosts it. Devices on this router get their addresses from that Wi-Fi.';
-    $('#n-wifi-hint').textContent = u === 'repeater' ? 'The Wi-Fi this router broadcasts (its own name and password).' : 'This node broadcasts exactly this, with fast roaming, so it is one Wi-Fi with Router 2.';
+    $('#m-go').disabled = (m === 'router' && cur === 'router') || (m === 'node' && !probe);
   }
   $$('.mode-tile').forEach(function (b) { b.onclick = function () { show(b.getAttribute('data-mode')); }; });
-  $$('#n-up button').forEach(function (b) { b.onclick = function () { up(b.getAttribute('data-up')); }; });
-  $('#n-same').onchange = function () { up(uplink); };
-  show(pick); up('cable');
+  show(pick);
+
+  /* Mode 3 in one step: connect (Wi-Fi or cable), the router checks what is on the other end (lib/node.sh node_probe),
+     then the one question: the same Wi-Fi name and password, or its own. */
+  var probe = null, probeTimer = null;
+  function paintProbe(r) {
+    var el = $('#n-result'); if (!el) return;
+    probe = r && r.state === 'done' ? r : null;
+    $('#n-name').hidden = !probe;
+    show(pick);
+    if (!r) { el.innerHTML = ''; return; }
+    var cls = r.state === 'failed' ? 'alert-warn' : 'alert-info';
+    var head = r.state === 'checking' ? '<span class="spinner" style="width:14px;height:14px;vertical-align:-2px"></span> ' : '';
+    var badge = r.kind === 'baytaar' ? '<span class="badge ok" style="margin-left:6px">Baytaar' + (r.via === 'wifi' ? ' · mesh' : ' · roaming') + '</span>'
+      : r.state === 'done' ? '<span class="badge" style="margin-left:6px">' + (r.via === 'wifi' ? 'wireless bridge' : 'access point') + '</span>' : '';
+    el.innerHTML = '<div class="alert ' + cls + '" style="margin:0">' + head + esc(r.message) + badge + '</div>';
+    if (probe) {
+      var same = probe.kind === 'baytaar' ? 'The same as ' + (probe.name || 'that router') + ': <b>' + esc(probe.ssid) + '</b> (one Wi-Fi, phones move between them)'
+        : probe.via === 'wifi' ? 'The same as <b>' + esc(probe.ssid) + '</b> (one Wi-Fi)'
+        : 'Keep this router’s Wi-Fi: <b>' + esc(probe.own_ssid || '') + '</b>';
+      $('#n-same-label').innerHTML = same;
+    }
+  }
+  function pollProbe() {
+    clearTimeout(probeTimer);
+    api('/mode/node/probe').then(function (p) {
+      paintProbe(p.result);
+      if (p.running || (p.result && p.result.state === 'checking')) probeTimer = setTimeout(pollProbe, 2500);
+    }).catch(function () { probeTimer = setTimeout(pollProbe, 4000); });   // the Wi-Fi blinks while it connects
+  }
+  function startProbe(body) {
+    paintProbe({ state: 'checking', message: body.via === 'wifi' ? 'Connecting to ' + body.ssid + '…' : 'Checking the cable…' });
+    api('/mode/node/probe', { method: 'POST', body: body }).then(function () { probeTimer = setTimeout(pollProbe, 2500); })
+      .catch(function (e) { paintProbe({ state: 'failed', message: e.message }); });
+  }
+  $$('input[name="n-same"]').forEach(function (r) { r.onchange = function () { $('#n-own').hidden = $('input[name="n-same"]:checked').value !== 'own'; }; });
+  $('#n-cable').onclick = function () { startProbe({ via: 'cable' }); };
+  $('#n-connect').onclick = function () {
+    var ssid = $('#n-rssid').value.trim();
+    if (!ssid) { toast('Pick a Wi-Fi from Find Wi-Fi nearby, or type its name.', 'error'); return; }
+    startProbe({ via: 'wifi', ssid: ssid, key: $('#n-rkey').value, enc: $('#n-renc').value, band: $('#n-rband').value });
+  };
+  $('#n-rssid').oninput = function () { $('#n-renc').value = 'psk2'; $('#n-rband').value = ''; };
+  if (cur !== 'node') api('/mode/node/probe').then(function (p) { if (p.result) { paintProbe(p.result); if (p.running || p.result.state === 'checking') pollProbe(); } }).catch(function () {});
 
   $('#n-scan').onclick = function () {
-    var b = this; b.disabled = true; $('#n-scan-msg').textContent = 'Scanning… (about 10 seconds)';
+    var b = this; b.disabled = true; $('#n-scan-msg').textContent = 'Looking… (about 10 seconds)';
     api('/wifi/scan').then(function (r) {
       b.disabled = false; scanList = r.networks || [];
-      $('#n-scan-msg').textContent = scanList.length ? scanList.length + ' found. Pick one:' : 'Nothing found. Type the name below instead.';
+      $('#n-scan-msg').textContent = scanList.length ? scanList.length + ' found. Pick one, enter its password, then Connect and check:' : 'Nothing found. Type the name below instead.';
       $('#n-scan-list').innerHTML = scanList.map(function (n, i) {
         var bars = n.signal >= -60 ? 'strong' : (n.signal >= -72 ? 'good' : 'weak');
         return '<button class="btn btn-sm" data-net="' + i + '" style="margin:3px">' + esc(n.ssid) + ' <span style="opacity:.6">· ' + (n.band === '5g' ? '5 GHz' : '2.4 GHz') + ' · ' + bars + ' · ' + esc(n.security === 'none' ? 'open' : n.label) + '</span></button>';
@@ -2650,7 +2674,8 @@ views.mode = function () {
       $$('[data-net]').forEach(function (x) {
         x.onclick = function () {
           var n = scanList[+x.getAttribute('data-net')];
-          $('#n-rssid').value = n.ssid; $('#n-renc').value = n.security; $('#n-rband').value = n.band; $('#n-rkey').focus();
+          $('#n-rssid').value = n.ssid; $('#n-renc').value = n.security; $('#n-rband').value = n.band;
+          $('#n-rkey').disabled = n.security === 'none'; if (n.security !== 'none') $('#n-rkey').focus();
         };
       });
     }).catch(function (e) { b.disabled = false; $('#n-scan-msg').textContent = e.message; });
@@ -2665,14 +2690,18 @@ views.mode = function () {
       body = { dhcp: '1', lan_ip: $('#r2-ip').value, lan_mask: $('#r2-mask').value, bridge_all: $('#r2-bridge').checked ? '1' : '0' };
     } else {
       route = '/mode/node';
-      var same = uplink === 'repeater' && $('#n-same').checked;
-      body = { uplink: uplink, ssid: same ? '' : $('#n-ssid').value, key: same ? '' : $('#n-key').value,
-               mesh_id: $('#n-mid').value, mesh_key: $('#n-mkey').value, channel: $('#n-mch').value,
-               rep_band: $('#n-rband').value, rep_ssid: $('#n-rssid').value, rep_key: $('#n-rkey').value, rep_enc: $('#n-renc').value };
-      what = uplink === 'repeater'
-        ? '<p>This router joins <b>' + esc(body.rep_ssid) + '</b> and repeats it. It hands out no addresses; that Wi-Fi does. Reach this router afterwards through its Wi-Fi, or by cable at 192.168.199.1.</p>'
-        : '<p>This router joins Router 2’s network ' + (uplink === 'mesh' ? 'over the Wi-Fi mesh' : 'by cable') + ' and broadcasts <b>' + esc(body.ssid) + '</b>. It hands out no addresses; Router 2 does.</p>';
-      what += '<p style="margin-top:8px">Mode 3 has not yet been tried on real hardware: if you cannot reconnect, it goes back by itself after 90 seconds.</p>';
+      if (!probe) { toast('Connect and check first (Step 1).', 'error'); return; }
+      var own = $('input[name="n-same"]:checked').value === 'own';
+      if (own && (!$('#n-ssid').value.trim() || $('#n-key').value.length < 8)) { toast('Enter the Wi-Fi name and a password of 8 characters or more.', 'error'); return; }
+      body = { from_probe: '1', own: own ? '1' : '0', ssid: own ? $('#n-ssid').value.trim() : '', key: own ? $('#n-key').value : '' };
+      var wifiName = own ? $('#n-ssid').value.trim() : (probe.via === 'cable' && probe.kind !== 'baytaar' ? probe.own_ssid : probe.ssid);
+      what = probe.kind === 'baytaar'
+        ? '<p>This router joins ' + esc(probe.name || 'the Baytaar router') + (probe.via === 'wifi' ? ' over its Wi-Fi mesh' : ' by cable') +
+          ' and broadcasts <b>' + esc(wifiName) + '</b>' + (own ? '' : ' with fast roaming, so phones move between the two by themselves') + '. It hands out no addresses; the other router does.</p>'
+        : probe.via === 'wifi'
+          ? '<p>This router repeats <b>' + esc(probe.ssid) + '</b> (wireless bridge) and broadcasts <b>' + esc(wifiName) + '</b>. Devices get their addresses from that Wi-Fi. Reach this router afterwards through its Wi-Fi, or by cable at 192.168.199.1.</p>'
+          : '<p>This router becomes an access point on the network of the cable and broadcasts <b>' + esc(wifiName) + '</b>. Devices get their addresses from that network.</p>';
+      what += '<p style="margin-top:8px">If you cannot reconnect, it goes back by itself after 90 seconds.</p>';
     }
     confirmModal('Switch to ' + modeName(m === 'node' ? 'node' : m) + '?', what + '<p style="margin-top:10px">You have 90 seconds to reconnect and confirm.</p>', 'Switch').then(function (go) {
       if (!go) return;
@@ -2691,13 +2720,14 @@ views.mode = function () {
     el.innerHTML = '<p class="hint" style="margin-top:0">Wireless nodes (Mode 3, Wi-Fi mesh) link to this router over 5 GHz. Turning this on also switches on fast roaming here, ' +
         'so phones move between this router and its nodes without dropping. Only the Wi-Fi restarts.</p>' +
       '<label class="switch"><input type="checkbox" id="mesh-on"' + (m.enabled ? ' checked' : '') + '><span class="track"></span><span>Mesh for nodes</span></label>' +
+      '<label class="switch" style="margin-top:6px"><input type="checkbox" id="mesh-auto"' + (m.autojoin !== false ? ' checked' : '') + '><span class="track"></span><span>Let new nodes join by themselves (a router on this network set to Mode 3 gets the mesh and the Wi-Fi name by itself)</span></label>' +
       '<div class="form-row" style="margin-top:10px">' + f('mesh-id', 'Mesh name', m.id || ('baytaar-mesh-' + rnd(4))) + f('mesh-key', 'Mesh password', m.key || rnd(12)) + f('mesh-ch', '5 GHz channel', m.channel && m.channel !== 'auto' ? m.channel : '36') + '</div>' +
       '<p class="hint">On each wireless node enter: Wi-Fi name <b>' + esc(m.ssid || '') + '</b> and its password, and this mesh name, mesh password and channel.' +
         (m.mesh_software ? '' : ' The Wi-Fi mesh software is installed the first time (the router needs internet).') + '</p>' +
       '<button class="btn" id="mesh-save">Save</button>';
     $('#mesh-save').onclick = function () {
       var b = this; b.disabled = true;
-      api('/wifi/mesh', { method: 'POST', body: { enabled: $('#mesh-on').checked ? '1' : '0', mesh_id: $('#mesh-id').value, mesh_key: $('#mesh-key').value, channel: $('#mesh-ch').value } })
+      api('/wifi/mesh', { method: 'POST', body: { enabled: $('#mesh-on').checked ? '1' : '0', autojoin: $('#mesh-auto').checked ? '1' : '0', mesh_id: $('#mesh-id').value, mesh_key: $('#mesh-key').value, channel: $('#mesh-ch').value } })
         .then(function (r) { toast(r.message, 'ok'); b.disabled = false; })
         .catch(function (e) { toast(e.message, 'error'); b.disabled = false; });
     };
