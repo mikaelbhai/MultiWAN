@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Shared pieces for outage alerts: settings, the website calls, channels. */
 final class Alerts {
-    static final String BASE = "https://mikaelbhai.com/router/";
+    static final String BASE = "https://baytaar.com/";   // the website moved here from mikaelbhai.com/router (Dec 2026)
     static final String CH_ALERT = "outages";
     static final String CH_WATCH = "watching";
 

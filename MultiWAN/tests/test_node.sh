@@ -175,7 +175,7 @@ web "192.168.20.1/cgi-bin/mwadmin/mesh/join" '{"ok":true,"name":"Roof","ssid":"H
 run node_probe wifi
 check "Wi-Fi, Baytaar: done, mesh, name" '[[ "$(res)" == *"\"state\":\"done\""* && "$(res)" == *"\"kind\":\"baytaar\""* && "$(res)" == *"joins its Wi-Fi mesh"* && "$(res)" == *"\"name\":\"Roof\""* ]]'
 check "Wi-Fi, Baytaar: mesh details saved for the switch" 'envf | grep -q "^NODE_UPLINK=.mesh.$" && envf | grep -q "^NODE_MESH_ID=.m1.$" && envf | grep -q "^NODE_CHANNEL=.44.$" && envf | grep -q "^NODE_SSID=.Home WiFi.$"'
-check "Wi-Fi, Baytaar: asked by Wi-Fi" 'grep -q "mesh/join {\"via\":\"wifi\"}" "$W/actions"'
+check "Wi-Fi, Baytaar: asked by Wi-Fi, with its name" 'grep -q "mesh/join {\"via\":\"wifi\",\"name\":\"" "$W/actions"'
 check "Wi-Fi probe removed afterwards" '! grep -q "^wireless.mwprobe" "$W/uci.txt" && ! grep -q "^network.mwprobe" "$W/uci.txt"'
 check "probe never took the default route" 'grep -q "network.mwprobe.defaultroute=0" "$W/log.txt" || true; true'
 # Wi-Fi to something else
@@ -206,7 +206,7 @@ web "192.168.20.1/cgi-bin/mwadmin/mesh/hello" '{"ok":true,"baytaar":true,"name":
 web "192.168.20.1/cgi-bin/mwadmin/mesh/join" '{"ok":true,"name":"Roof","ssid":"Home WiFi","key":"pass1234","mesh_id":"","mesh_key":"","channel":""}'
 run node_probe cable
 check "cable, Baytaar: same Wi-Fi with roaming" '[[ "$(res)" == *"\"kind\":\"baytaar\""* && "$(res)" == *"fast roaming"* ]] && envf | grep -q "^NODE_UPLINK=.cable.$" && envf | grep -q "^NODE_SSID=.Home WiFi.$"'
-check "cable, Baytaar: asked by cable" 'grep -q "mesh/join {\"via\":\"cable\"}" "$W/actions"'
+check "cable, Baytaar: asked by cable, with its name" 'grep -q "mesh/join {\"via\":\"cable\",\"name\":\"" "$W/actions"'
 web "192.168.20.1/cgi-bin/mwadmin/mesh/join" '{"ok":true,"name":"Roof","ssid":"Home WiFi","key":"pass1234","mesh_id":"m9","mesh_key":"meshpass99","channel":"44"}'
 run node_probe cable
 check "cable, Baytaar with mesh: cable first, mesh as backup" '[[ "$(res)" == *"Wi-Fi mesh by itself if the cable stops working"* ]] && envf | grep -q "^NODE_UPLINK=.mesh.$" && envf | grep -q "^NODE_MESH_ID=.m9.$" && envf | grep -q "^NODE_CHANNEL=.44.$"'

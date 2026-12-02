@@ -353,6 +353,7 @@ node_join() {              # <via wifi|cable> <from address>
         # by cable, and no 5 GHz here: the same Wi-Fi with fast roaming on both, so phones move between them
         node_roaming_on && { uci commit wireless; ( sleep 1; wifi reload ) >/dev/null 2>&1 & }
     fi
+    node_peer_note "$(node_mac_of "$2")" "$2" "$(bodyval name)" node && node_peer_new "$(bodyval name)" "$2"
     log "a new node joins by $via from $2"
     sh /usr/lib/mwadmin/events.sh add sys info "A new node joined by $via from $2" >/dev/null 2>&1
     json_ok "$(jstr name "$name"),$(jstr ssid "$ssid"),$(jstr key "$key"),$(jstr encryption "$enc"),$(jstr mesh_id "$id"),$(jstr mesh_key "$mkey"),$(jstr channel "$ch")"
@@ -363,8 +364,57 @@ node_public() {            # <route> <method>: the two calls a new node makes (c
     case "$1:$2" in
         /mesh/hello:GET)  node_hello ;;
         /mesh/join:POST)  node_join "$(bodyval via)" "$REMOTE_ADDR" ;;
+        /mesh/here:POST)  node_here "$REMOTE_ADDR" ;;
         *)                json_error "Unknown request." ;;
     esac
+}
+
+# ---- the other Baytaar routers of this network ----------------------------------------------------------------------------
+# A main router keeps the nodes that joined it; a node keeps the router it hangs off. One line each:
+#   mac <TAB> address <TAB> name <TAB> node|up
+# Their MACs never need the sign-in (guest.sh) and stay out of the device lists (events.sh, guest.sh): the website shows
+# them as routers, not as people's devices (Dec 2 2026: Router-1 listed Router-2 as "Signed in", Router-2 listed
+# Router-1 as "Allowed by admin"; pressing Forget would have cut Router-2 off). Written only when something changed.
+NODE_PEERS="${NODE_PEERS:-/etc/mwadmin/place_routers}"
+node_peer_macs() { cut -f1 "$NODE_PEERS" 2>/dev/null | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; }
+node_mac_of() { ip neigh show "$1" 2>/dev/null | sed -n 's/.*lladdr \([0-9a-fA-F:]\{17\}\).*/\1/p' | head -n1 | tr 'A-F' 'a-f'; }
+node_peer_note() {         # <mac> <address> <name> <node|up>: 0 = new router, 1 = known (maybe updated), 2 = not a MAC
+    local mac line old
+    mac=$(printf '%s' "$1" | tr 'A-F' 'a-f')
+    printf '%s' "$mac" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || return 2
+    line=$(printf '%s\t%s\t%s\t%s' "$mac" "$2" "$(printf '%s' "$3" | tr -d '\t\r\n"\\' | cut -c1-40)" "$4")
+    old=$(grep "^$mac	" "$NODE_PEERS" 2>/dev/null | head -n1)
+    [ "$old" = "$line" ] && return 1
+    mkdir -p "$(dirname "$NODE_PEERS")"
+    { grep -v "^$mac	" "$NODE_PEERS" 2>/dev/null; printf '%s\n' "$line"; } > "$NODE_PEERS.tmp" && mv "$NODE_PEERS.tmp" "$NODE_PEERS"
+    [ -z "$old" ] && return 0
+    return 1
+}
+node_peer_new() {          # a router was added: let it through the sign-in at once
+    log "Baytaar router $1 ($2) on this network: no sign-in needed, not listed as a device"
+    ( sh /usr/lib/mwadmin/guest.sh apply ) >/dev/null 2>&1 </dev/null &
+}
+node_here() {              # <from address>: POST /mesh/here {name} from a node of this router
+    local mac name; mac=$(node_mac_of "$1"); name=$(bodyval name)
+    [ -n "$mac" ] || { json_error "Unknown device."; return; }
+    node_peer_note "$mac" "$1" "$name" node && node_peer_new "${name:-a node}" "$1"
+    json_ok "$(jstr name "$(uci -q get system.@system[0].hostname)")"
+}
+node_peer_tick() {         # on a node, every 10 minutes: tell the router above which router this is, and remember it
+    [ "$(cat /etc/mwadmin/mode 2>/dev/null)" = node ] || return 0
+    local st="$MW_RUN/peer_tick" now ifc=lan gw r mac nm
+    now=$(date +%s)
+    [ $((now - $(cat "$st" 2>/dev/null || echo 0))) -ge 600 ] || return 0
+    mkdir -p "$MW_RUN"; echo "$now" > "$st"
+    [ "$(uci -q get mwadmin.node.uplink)" = repeater ] && ifc=wwan
+    gw=$(ubus call network.interface.$ifc status 2>/dev/null | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -n1)
+    [ -n "$gw" ] || return 0
+    r=$(curl -s -m 8 -H 'Content-Type: application/json' -d "{\"name\":\"$(uci -q get system.@system[0].hostname | tr -d '"\\')\"}" "http://$gw/cgi-bin/mwadmin/mesh/here" 2>/dev/null)
+    case "$r" in *'"ok":true'*) ;; *) return 0 ;; esac            # not a Baytaar router above: nothing to remember
+    nm=$(printf '%s' "$r" | jsonfilter -e '@.name' 2>/dev/null)
+    mac=$(node_mac_of "$gw")
+    node_peer_note "$mac" "$gw" "$nm" up && node_peer_new "${nm:-the main router}" "$gw"
+    return 0
 }
 
 # ---- the new node ---------------------------------------------------------------------------------------------------------
@@ -454,7 +504,7 @@ node_probe() {             # <wifi|cable>; Wi-Fi details in $NODE_PROBE_DIR/req.
         node_pstate checking "Connected to $PR_SSID. Checking whether it is a Baytaar router…"
         node_ask "$dev" "$gw"
         if [ "$PB_KIND" = "baytaar" ]; then
-            j=$(curl -s -m 20 --interface "$dev" -H 'Content-Type: application/json' -d '{"via":"wifi"}' "http://$gw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
+            j=$(curl -s -m 20 --interface "$dev" -H 'Content-Type: application/json' -d "{\"via\":\"wifi\",\"name\":\"$(uci -q get system.@system[0].hostname | tr -d '"\\')\"}" "http://$gw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
             if [ "$(node_jv "$j" ok)" = "true" ] && [ -n "$(node_jv "$j" mesh_id)" ]; then
                 node_pstate checking "$PB_NAME is a Baytaar router. Waiting for its mesh…"
                 i=0
@@ -506,7 +556,7 @@ node_probe() {             # <wifi|cable>; Wi-Fi details in $NODE_PROBE_DIR/req.
     case "$kind" in
         refused) node_pstate failed "The cable goes to a Baytaar router, but not to its home network (its internet port or guest network?). Plug it into one of its home (LAN) ports and press Check cable again." refused; return 1 ;;
         none)    node_pstate failed "Nothing found on the cable. Plug the cable from the other router into this router's internet (WAN) port, wait a few seconds and press Check cable again."; return 1 ;;
-        baytaar) j=$(curl -s -m 20 --interface "$gdev" -H 'Content-Type: application/json' -d '{"via":"cable"}' "http://$ggw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
+        baytaar) j=$(curl -s -m 20 --interface "$gdev" -H 'Content-Type: application/json' -d "{\"via\":\"cable\",\"name\":\"$(uci -q get system.@system[0].hostname | tr -d '"\\')\"}" "http://$ggw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
                  if [ "$(node_jv "$j" ok)" != "true" ]; then node_pstate failed "$name is a Baytaar router, but it did not answer: $(node_jv "$j" error)" baytaar "$name"; return 1; fi
                  if [ -n "$(node_jv "$j" mesh_id)" ] && node_radio_of_band 5g >/dev/null; then
                      # the cable first, the Wi-Fi mesh as backup (spanning tree picks; see node_stp)

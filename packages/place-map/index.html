@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Baytaar package "place-map": each place as Internet -> its routers, with Mode 3 nodes (mesh points) drawn under
+     the router they hang off, not as routers of their own. Reads routers() and status() only; changes nothing.
+     Needs router software 1.1.0.202612022232 or later for mode / upstream / link (older routers are drawn as routers).
+     Styled with the website's own colours and fonts (fonts.css: Plus Jakarta Sans and Sora, embedded, because the
+     package sandbox may load nothing from other sites). The host card already shows the title, so none here. -->
+<link rel="stylesheet" href="fonts.css">
+<style>
+  :root {
+    --card: rgba(250,251,253,.82); --solid: #f7f8fb; --inset: #eceef4;
+    --line: rgba(15,23,42,.09); --line-2: rgba(15,23,42,.16);
+    --ink: #0f172a; --ink-2: #475569; --ink-3: #7c8799;
+    --a1: #2563eb; --accent-soft: rgba(37,99,235,.1);
+    --ok: #059669; --ok-soft: rgba(5,150,105,.12);
+    --warn: #b45309; --warn-soft: rgba(180,83,9,.12);
+    --bad: #dc2626; --bad-soft: rgba(220,38,38,.1);
+    --display: "Sora", "Plus Jakarta Sans", system-ui, sans-serif;
+    --sans: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+    --ease: cubic-bezier(.2,.8,.2,1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; }
+  body { font: 500 13.5px/1.45 var(--sans); color: var(--ink); -webkit-font-smoothing: antialiased; padding: 0 0 4px; }
+  .sum { color: var(--ink-3); font-size: 12.5px; margin: 0 0 10px; }
+  .place { background: var(--solid); border: 1px solid var(--line); border-radius: 16px; padding: 12px 12px 6px; }
+  .place + .place { margin-top: 10px; }
+  .ph { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; min-width: 0; }
+  .ph b { font: 600 14px var(--display); letter-spacing: -.01em; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; flex: none; }
+  .chip.ok { background: var(--ok-soft); color: var(--ok); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.bad { background: var(--bad-soft); color: var(--bad); }
+  /* one row per hop; the icons are joined by a rail */
+  .row { position: relative; display: flex; align-items: center; gap: 10px; padding: 7px 0; min-width: 0; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .ni { position: relative; z-index: 1; width: 32px; height: 32px; border-radius: 10px; background: #fff; border: 1px solid var(--line-2);
+        display: grid; place-items: center; color: var(--ink-2); flex: none; }
+  .row.main .ni { color: var(--a1); border-color: rgba(37,99,235,.35); background: #fff; }
+  .row.net .ni { color: var(--ink-2); background: var(--inset); }
+  .row.node { padding-left: 26px; }
+  .row.node::before { content: ""; position: absolute; left: 15px; top: -1px; height: 50%; width: 9px; border-left: 2px dashed var(--line-2); border-bottom: 2px dashed var(--line-2); border-bottom-left-radius: 8px; }
+  .row.node .ni { width: 28px; height: 28px; border-radius: 9px; }
+  .tx { flex: 1; min-width: 0; }
+  .tx b { display: block; font: 600 13.5px var(--display); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tx span { display: block; font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tx code { font: 500 11.5px var(--mono); color: var(--ink-3); }
+  .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; white-space: nowrap; flex: none; }
+  .st.ok { color: var(--ok); } .st.warn { color: var(--warn); } .st.bad { color: var(--bad); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; position: relative; flex: none; }
+  .st.ok .dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: currentColor; animation: ping 1.8s var(--ease) infinite; }
+  @keyframes ping { 0% { transform: scale(1); opacity: .55; } 80%, 100% { transform: scale(2.6); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .st.ok .dot::after { animation: none; } }
+  .muted { color: var(--ink-3); font-size: 13px; padding: 6px 0; }
+  svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .node svg { width: 14px; height: 14px; }
+</style>
+</head>
+<body>
+<div id="out"><p class="muted">Loading your routers…</p></div>
+<script src="_baytaar.js"></script>
+<script>
+var ICON = {
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  router: '<rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6.01 18H6"/><path d="M10.01 18H10"/><path d="M15 10v4"/><path d="M17.84 7.17a4 4 0 0 0-5.66 0"/><path d="M20.66 4.34a8 8 0 0 0-11.31 0"/>',
+  wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/>'
+};
+function ic(n) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[n] + '</svg>'; }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
+
+function isNode(r) { var m = r.site && r.site.mode; return m === 'node' || m === 'ap'; }
+function hasNet(r) { return !!(r.online && r.site && r.site.internet); }
+function parentOf(n, mem) {
+  var up = n.site && n.site.upstream;
+  var p = up && mem.filter(function (r) { return r !== n && !isNode(r) && r.site && r.site.lan === up; })[0];
+  return p || mem.filter(function (r) { return r.role_in_place === 'main' && r !== n; })[0] || mem.filter(function (r) { return !isNode(r); })[0] || null;
+}
+function nodeUp(n, mem) { var p = parentOf(n, mem); return !!(n.online && (hasNet(n) || (p && hasNet(p)))); }
+
+function status(ok, online) {
+  return ok ? '<span class="st ok"><i class="dot"></i>Online</span>' :
+    (online ? '<span class="st warn"><i class="dot"></i>No internet</span>' : '<span class="st bad"><i class="dot"></i>Offline</span>');
+}
+function row(cls, icon, name, sub, st) {
+  return '<div class="row ' + cls + '"><span class="ni">' + ic(icon) + '</span><span class="tx"><b>' + name + '</b><span>' + sub + '</span></span>' + st + '</div>';
+}
+
+function drawPlace(title, mem, loose) {
+  mem.sort(function (a, b) { return (a.role_in_place === 'main' ? 0 : 1) - (b.role_in_place === 'main' ? 0 : 1) || a.id - b.id; });
+  var main = mem.filter(function (r) { return r.role_in_place === 'main'; })[0] || mem[0];
+  var tops = mem.filter(function (r) { return !isNode(r); }); if (!tops.length) tops = [main];
+  var kids = {}, nNodes = 0;
+  mem.forEach(function (r) { if (tops.indexOf(r) >= 0) return; var p = parentOf(r, mem) || tops[0]; (kids[p.id] = kids[p.id] || []).push(r); nNodes++; });
+  var up = function (r) { return isNode(r) ? nodeUp(r, mem) : hasNet(r); };
+  var down = mem.filter(function (r) { return !up(r); });
+  var chip = !down.length ? '<span class="chip ok">All online</span>' :
+    (down.length < mem.length ? '<span class="chip warn">' + (down.length === 1 ? esc(down[0].name) + ' offline' : down.length + ' offline') + '</span>' : '<span class="chip bad">Offline</span>');
+  var h = '<section class="place"><div class="ph"><b title="' + esc(title) + '">' + esc(title) + '</b>' + chip + '</div>';
+  // a place shares one connection: one Internet row for it. Routers that are not in a place each have their own.
+  var netRow = function (r) {
+    var s = r.site || {};
+    var sub = esc(s.active_isp || (hasNet(r) ? 'Connected' : 'No line up')) + (s.public_ip ? ' · <code>' + esc(s.public_ip) + '</code>' : '');
+    return row('net', 'globe', 'Internet', sub, '');
+  };
+  if (!loose) h += netRow(main);
+  tops.forEach(function (r) {
+    var s = r.site || {};
+    if (loose) h += netRow(r);
+    var what = loose ? 'Router' : (r.role_in_place === 'main' ? 'Main router' : (s.mode === 'router2' ? 'Router 2 · its own network' : 'Follows ' + esc(main.name)));
+    h += row(r.role_in_place === 'main' && !loose ? 'main' : '', 'router', esc(r.name), what, status(hasNet(r), r.online));
+    (kids[r.id] || []).forEach(function (n) {
+      var ns = n.site || {};
+      var via = ns.link === 'mesh' ? ' · Wi-Fi mesh' : (ns.link === 'wifi' ? ' · over Wi-Fi' : (ns.link === 'cable' ? ' · by cable' : ''));
+      h += row('node', 'wifi', esc(n.name), 'Mesh point' + via, status(nodeUp(n, mem), n.online));
+    });
+  });
+  return { html: h + '</section>', routers: tops.length, nodes: nNodes };
+}
+
+function draw(routers) {
+  var places = {}, order = [], loose = [];
+  routers.forEach(function (r) {
+    if (!r.place) return loose.push(r);
+    if (!places[r.place]) { places[r.place] = []; order.push(r.place); }
+    places[r.place].push(r);
+  });
+  var html = '', nR = 0, nN = 0;
+  order.forEach(function (k) { var p = drawPlace(k, places[k], false); html += p.html; nR += p.routers; nN += p.nodes; });
+  if (loose.length) { var p = drawPlace('Not in a place', loose, true); html += p.html; nR += p.routers; nN += p.nodes; }
+  var sum = (order.length ? plural(order.length, 'place') + ' · ' : '') + plural(nR, 'router') + (nN ? ' · ' + plural(nN, 'mesh point') : '');
+  document.getElementById('out').innerHTML = html ? '<p class="sum">' + sum + '</p>' + html : '<p class="muted">No routers on this account yet.</p>';
+}
+
+function load() {
+  baytaar.routers().then(function (j) {
+    var rs = (j && j.routers) || [];
+    // each router's own report (mode, address, the router above, cable or mesh)
+    return Promise.all(rs.map(function (r) {
+      // a slow router (website relay) may not answer in time: then what the account list says about it
+      var fallback = { internet: r.internet, active_isp: r.active_line || '' };
+      return baytaar.status(r.id).then(function (st) {
+        r.site = (st && st.site) || fallback;
+        if (r.site.internet == null) r.site.internet = r.internet;
+        return r;
+      }, function () { r.site = fallback; return r; });
+    }));
+  }).then(draw).catch(function (e) {
+    document.getElementById('out').innerHTML = '<p class="muted">Could not load the routers: ' + esc(e && e.message || e) + '</p>';
+  });
+}
+baytaar.ready(function () { load(); setInterval(load, 120000); });
+</script>
+</body>
+</html>

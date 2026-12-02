@@ -193,6 +193,83 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
 - **Website deploy:** `webapp/*` to the web root, `portal/*` to the portal folder outside the web root. Run
   `php -l` on every PHP file first.
 
+## 4b. The phone app, push alerts, Google and Cloudflare
+
+How each piece is made, where it lives and how to put out a new version. Keys and passwords are in section 6, never
+in GitHub.
+
+### The Android app (`android-app/`)
+
+- **What it is:** "Baytaar Router", package `com.baytaar.router`, minSdk 26, targetSdk 34. It opens the website
+  (`MainActivity.java`, `HOST = "baytaar.com"`) and gets outage alerts (`Alerts.java`, `BASE = "https://baytaar.com/"`).
+  Since versionCode 4 / versionName 4.0 (Dec 2 2026) it points at baytaar.com; earlier copies used mikaelbhai.com/router.
+- **Build tools:** JDK 21, the Android SDK (build-tools 35.0.0) and a Gradle home. On the owner's PC they sit in
+  `E:\android\jdk21`, `E:\android\sdk` and `E:\android\gradle-home`; change `JDK`, `SDK` and `GRADLE_HOME` at the
+  top of `build_apk.py` to your own paths.
+- **Build:** put `google-services.json` (Firebase) and `release.keystore` with `release.keystore.password.txt` next to
+  `build_apk.py`, then run `python android-app/build_apk.py`. It turns `google-services.json` into the settings Firebase
+  reads, runs Gradle, aligns the APK and signs it. The result is `android-app/BaytaarRouter.apk`.
+- **New version:** raise `versionCode` (and `versionName`) in `android-app/build.gradle` every time, or phones refuse
+  the update. Sign with the SAME keystore, or people must uninstall the app first.
+- **Check before publishing:** `apksigner verify --print-certs BaytaarRouter.apk` shows `CN=Baytaar Router`.
+- **Publish:** big files go to the GitHub release `downloads`, never to the web host (space):
+  `gh release upload downloads android-app/BaytaarRouter.apk --clobber`. The website's download link points there.
+
+### Google: Firebase push (project `baytaar-router`)
+
+- **Two different files, both from the Firebase console** (project settings of `baytaar-router`):
+  - `google-services.json`: the app's settings (General, Your apps, Android app `com.baytaar.router`). Built into the
+    APK. Not secret in itself, but kept out of GitHub with the rest.
+  - `firebase-key.json`: a service account private key (Service accounts, Generate new private key). SECRET. It lets
+    the website send pushes. It goes in the **portal folder outside the web root** on the host
+    (`portal/alerts_lib.php`: `FCM_KEY_FILE = __DIR__ . '/firebase-key.json'`). Never in `webapp/`.
+- **How the website sends a push:** `alerts_lib.php` signs a short token with that key, exchanges it at Google for an
+  access token (cached in `portal/firebase-access.json`) and posts each alert to FCM HTTP v1
+  (`fcm.googleapis.com/v1/projects/<project_id>/messages:send`).
+- **Without the key:** `alerts.php/push` answers 503 "Push is not set up on the website yet", and phones fall back to
+  waiting on `alerts.php/poll`. So the app still works, only with a background service instead of Google push.
+- **Moving to your own Firebase project:** make an Android app `com.baytaar.router` in it, add the release keystore's
+  SHA-256 there, replace both files, rebuild the APK with a higher versionCode and put the new key on the host.
+
+### Notifications (outage alerts)
+
+- **What makes an alert:** `portal/alerts_lib.php`. Two sources: the event log routers upload every minute (a line
+  down or back, the router was off) and silence (nothing from a router by any road for `OFFLINE_AFTER` = 180 s).
+  A main line must stay down 20 s, a backup line 60 s, before an alert.
+- **The watcher:** `portal/alertd.php` runs in the background on the host, one copy at a time (`alertd.lock`), checks
+  every 10 seconds and stops after 6 hours or when its code changes. A router upload (`webapp/ingest.php`) starts a new
+  copy when none is running, so there is no cron job to set up.
+- **The phone's side** (`webapp/alerts.php`):
+  - `POST alerts.php/register` (signed in on the website) gives the phone its own token;
+  - `POST alerts.php/push {token, fcm}` stores the phone's Firebase token: alerts are pushed from then on;
+  - `POST alerts.php/poll {token, after, wait}` is for phones without push: waits up to `wait` seconds;
+  - `POST alerts.php/test {token}` sends a test alert; `POST alerts.php/unregister {token}` stops them.
+- **Check it works:** in the app, press the test alert button on the alerts settings (it calls `alerts.php/test` through the app bridge `test()` in `MainActivity.java`). Then pull the power of a test router: the alert comes
+  within about 3 minutes.
+
+### Cloudflare
+
+- **The websites are not behind Cloudflare.** baytaar.com and mikaelbhai.com use the registrar's DNS
+  (`dns1.name-services.com` and the others) and a LiteSpeed host. Nothing to hand over there today.
+- **The routers use Cloudflare services directly**, no account needed:
+  - DNS `1.1.1.1` as a fallback resolver, and the family filter's list of DNS-over-HTTPS names to block
+    (`MultiWAN/package/lib/adult.sh`);
+  - `speed.cloudflare.com` to measure a line's speed (`MultiWAN/package/lib/portdetect.sh`);
+  - a fixed Cloudflare address for speedtest.net on Transworld lines, which reset one address
+    (`MultiWAN/package/lib/lines.sh`, `MultiWAN/docs/09-isp-quirks.md`). If Cloudflare moves that site, update the address.
+- **If you later put baytaar.com behind Cloudflare's proxy:** turn caching off for `api.php`, `relay.php`, `ingest.php`,
+  `policy.php`, `alerts.php`, `mcp.php`, `pkg.php`, `portal.php` and `router/fw/version.json`; routers' relay calls
+  can take 40 s and alert polls 90 s, under Cloudflare's 100 s limit but close; the SSH tunnel port is not HTTP and
+  does not pass through the proxy (give it a DNS-only name); and uploads over 100 MB are refused on the free plan.
+
+### The Windows installer (`installer/`)
+
+- `python installer/build.py` builds `installer/dist/BaytaarInstaller.exe` (PyInstaller, one file, with the
+  `MultiWAN/config` scripts and `router_runner.sh` inside). Python with `paramiko` and `pyinstaller` installed.
+- Publish it like the app: `gh release upload downloads installer/dist/BaytaarInstaller.exe --clobber`.
+- Version 1.1.0 (Dec 2 2026) is the redesigned one: steps ticked off on the left, one blue button per page,
+  browser sign-in first, the other ways folded away. The install logic is the same as 1.0.0.
+
 ## 5. Things the owner's side noticed (Dec 1 2026)
 
 - baytaar.com `fw/version.json` is the Nov 20 one (step B).
@@ -207,6 +284,15 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
 - baytaar.com serves an old `panel.html` / `app.js`. Redeploy both from `webapp/` (rebuilt by `build_web.py`) to get
   the Mode 3 one-step, WPS and "Link to the main router" screens.
 - Gaming-Room (Munawwar Campus) has been offline since about 19:50 PKT, so it is not updated.
+- **Deploy `webapp/index.html`** (and `panel.html` / `app.js` as above). It draws Mode 3 nodes (mesh points) INSIDE the
+  router they extend, not as routers of their own, and leaves the place's own routers out of People & devices. It
+  needs router software 1.1.0.202612022232 or later, which reports `mode`, `lan`, `lan_mac`, `upstream` and `link`
+  in `/site`; older routers are drawn as before.
+- Until then the owner's account shows the same map through a package: `packages/place-map/` (dashboard tile
+  "Network map", live as version 3, made with the website's MCP tools `save_package` / `publish_package`). It can be
+  unpublished once `index.html` is deployed, or kept.
+- The mesh password on Router-1 is the same as the mesh name. Change it on Router-1 (Operating mode) before more
+  nodes join.
 
 ## 6. Handed over directly, never in GitHub
 
@@ -232,3 +318,5 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
 | Dec 2 2026 | owner | Built 1.1.0.202612021827: Mode 3 cable first with the Wi-Fi mesh as automatic backup (spanning tree), the node shows its link, no fixed 192.168.1.x addresses on another router's network. Not yet published. |
 | Dec 2 2026 | owner | Published 1.1.0.202612021827; both AI Lab routers updated. Afterwards the website could not reach Router-2: its relay asked the panel at the DHCP address while the panel, not restarted by the update, still listened on an old alias. Router-2 came back after a power cycle. Fixed in 1.1.0.202612021938 (built, never published). |
 | Dec 2 2026 | owner | Published 1.1.0.202612022200 (sha256 ff11fb30...5268d): includes 1938, the website link repairs itself (panel restart), the SSH tunnel follows the panel's address, and an update that cuts the router off is undone by itself (section 4). MultiWAN, Munawwar-Main, Baytaar-Router-1 and Baytaar-Router-2 run it. Gaming-Room was offline, not updated. Router-2 is in Mode 3 by cable; the switch to cable with the Wi-Fi mesh as backup is still to do. |
+| Dec 2 2026 | owner | Published 1.1.0.202612022232: a node (Mode 3) reports internet through the router above it, its mode, address, upstream and link; the main router keeps a list of the place's routers (`/etc/mwadmin/place_routers`) and leaves them out of devices and sign-in; Router-1's Mode 2 page shows its real address. MultiWAN, Munawwar-Main, Baytaar-Router-1 and Baytaar-Router-2 run it, each through the new update check. Gaming-Room still offline. |
+| Dec 2 2026 | owner | App 4.0 (versionCode 4) points at baytaar.com; installer 1.1.0 redesigned. Both on the GitHub release `downloads`. Website `index.html` with nested mesh points ready to deploy; the owner's account has it as the place-map package meanwhile. |

@@ -29,12 +29,12 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 /**
- * The Baytaar website (mikaelbhai.com/router) in a full-screen window, plus
+ * The Baytaar website (baytaar.com) in a full-screen window, plus
  * what a website cannot do: outage alerts that arrive while the app is
  * closed. The page talks to the app through window.BaytaarApp.
  */
 public class MainActivity extends Activity {
-    private static final String HOST = "mikaelbhai.com";
+    private static final String HOST = "baytaar.com";
     private static final String HOME = Alerts.BASE;
     private static final int FILE_REQ = 5;
     private static final int NOTIF_REQ = 6;

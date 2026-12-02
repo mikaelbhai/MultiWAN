@@ -374,6 +374,23 @@ api_site_get() {
     active_list=$(mwan3_active_ifaces)
     local active; active=$(printf '%s\n' "$active_list" | head -n1)
 
+    # Mode 3 (node) and AP mode have no internet port of their own: they get the internet from the router above them.
+    # They have internet when that link has a gateway that answers (before Dec 2 2026 they always said "no internet",
+    # and the website showed them as offline). The website also gets what it needs to draw a node inside the router
+    # above it: this router's mode, its own address and MAC, the gateway, and the kind of link (cable or Wi-Fi mesh).
+    local mode up_gw="" up_ok=0 link="" lan_mac
+    mode=$(cat /etc/mwadmin/mode 2>/dev/null || echo router)
+    lan_mac=$(cat /sys/class/net/br-lan/address 2>/dev/null)
+    if [ "$mode" = node ] || [ "$mode" = ap ]; then
+        local ifc=lan; [ "$(uget mwadmin.node.uplink)" = repeater ] && ifc=wwan
+        up_gw=$(ubus call network.interface.$ifc status 2>/dev/null | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -n1)
+        [ -n "$up_gw" ] && ping -c 1 -W 2 "$up_gw" >/dev/null 2>&1 && up_ok=1
+        if [ "$mode" = node ]; then
+            link=$( . /usr/lib/mwadmin/node.sh; node_backhaul 2>/dev/null | cut -d' ' -f1 )
+            [ -n "$link" ] || { [ "$ifc" = wwan ] && link=wifi || link=cable; }
+        fi
+    fi
+
     local i first=1 body="" active_label="" active_max="" best_max="" active_seen="" active_isp="" active_ip="" active_geo=""
     local devmap dtot; devmap=$(site_devices_by_line); dtot=$(printf '%s\n' "$devmap" | sed -n 's/^all //p')
     for i in $SITE_WANS; do
@@ -441,7 +458,7 @@ api_site_get() {
         "$(jbool auto_slot "$(uget_d mwadmin.site.auto_slot 1)")" \
         "$(jstr mwan_mode "$(mwan3_mode 2>/dev/null)")" \
         "$(jstr hostname "$(uget system.@system[0].hostname)")" \
-        "$(jbool internet "$([ -n "$active" ] && echo 1 || echo 0)")" \
+        "$(jbool internet "$([ -n "$active" ] || [ "$up_ok" = 1 ] && echo 1 || echo 0)"),$(jstr mode "$mode"),$(jstr lan "$(mw_lan_addr)"),$(jstr lan_mac "$lan_mac"),$(jstr upstream "$up_gw"),$(jstr link "$link")" \
         "$(jstr active_wan "${active:-none}")" \
         "$(jstr active_label "$active_label")" \
         "$(jstr active_isp "$active_isp")" \

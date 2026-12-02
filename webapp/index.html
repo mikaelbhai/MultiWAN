@@ -347,6 +347,12 @@ button.pl-node.on { background: #fff; border-color: var(--a1); box-shadow: 0 0 0
 .pl-bar .btn small { font-weight: 600; color: var(--ink-3); margin-left: 2px; }
 .pl-bar .btn.sel { background: var(--accent-soft); border-color: rgba(37,99,235,.35); color: var(--a1); }
 .pl-link.off { color: var(--bad); }
+.pl-group { flex: 1 1 0; min-width: 170px; display: flex; flex-direction: column; gap: 6px; }
+.pl-group > .pl-node { flex: 1 1 auto; }
+.pl-nodes { display: flex; flex-direction: column; gap: 6px; margin-left: 18px; padding-left: 12px; border-left: 2px dashed var(--line-2); }
+.pl-node.sub { min-width: 0; padding: 9px 11px; }
+.pl-node.sub .ni { width: 30px; height: 30px; border-radius: 10px; }
+.pl-node.sub b { font-size: 13px; }
 .pl-sec { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
 .pl-sec > .pl-st { display: flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 8px; }
 .pl-sec > .pl-st .grow { flex: 1; }
@@ -1315,6 +1321,27 @@ function placeMembers(list, lid) {
     .sort(function (a, b) { return ((a.role === 'main') ? 0 : 1) - ((b.role === 'main') ? 0 : 1) || a.id - b.id; });
 }
 function routerUp(r) { return !!(r.reachable && r.site && r.site.internet); }
+// Mode 3 nodes (and AP mode) extend another router's network: drawn INSIDE that router, not as routers of their own.
+// The router says what it is in its /site report: mode, lan, lan_mac, upstream (the router above), link (cable / mesh
+// / wifi). Router software 1.1.0.202612022232 and later; older routers are drawn as before.
+function isNodeR(r) { var m = r && r.site && r.site.mode; return m === 'node' || m === 'ap'; }
+function nodeParent(n, mem) {
+  var up = n.site && n.site.upstream;
+  var p = up && mem.filter(function (r) { return r !== n && !isNodeR(r) && r.site && r.site.lan === up; })[0];
+  return p || mem.filter(function (r) { return r.role === 'main' && r !== n; })[0] || mem.filter(function (r) { return !isNodeR(r); })[0] || null;
+}
+// a node has internet when the router above it has (a node on older software reports "no internet" in Mode 3)
+function placeUp(r, mem) { if (!isNodeR(r)) return routerUp(r); var p = nodeParent(r, mem); return !!(r.reachable && (routerUp(r) || (p && routerUp(p)))); }
+// the place's own routers (their MAC and addresses): never listed as people's devices
+function placeRouterKeys(mem) {
+  var k = {};
+  mem.forEach(function (r) { var s = r.site || {};
+    if (s.lan_mac) k[String(s.lan_mac).toLowerCase()] = 1;
+    if (s.lan) k[s.lan] = 1;
+    (s.wans || []).forEach(function (w) { if (w.address) k[w.address] = 1; }); });
+  return k;
+}
+function notPlaceRouter(keys) { return function (d) { return !(keys[String(d.mac || '').toLowerCase()] || (d.ip && keys[d.ip])); }; }
 var placeKey = '', placeDevs = { at: 0, lid: null, sig: '', list: [] }, placeManage = false;
 var placeTab = (function () { try { return localStorage.getItem('bt-ptab') || 'people'; } catch (e) { return 'people'; } })();
 function placeTabValid(t, mem) { return t === 'people' || t === 'rules' || mem.some(function (r) { return t === 'r' + r.id; }); }
@@ -1412,9 +1439,9 @@ function renderPlace(all) {
   var lid = sel.location_id, name = sel.location || 'Place';
   var mem = placeMembers(all, lid), main = mem.filter(function (r) { return r.role === 'main'; })[0] || mem[0];
   var others = all.filter(function (r) { return r.location_id !== lid; });
-  var devs = placeDevs.lid === lid ? placeDevs.list : [];
+  var devs = (placeDevs.lid === lid ? placeDevs.list : []).filter(notPlaceRouter(placeRouterKeys(mem)));
   if (!placeTabValid(placeTab, mem)) placeTab = 'people';
-  var k = JSON.stringify([lid, name, placeTab, placeManage, mem.map(function (r) { return [r.id, r.name, r.role, routerUp(r), r.reachable, r.access]; }), others.map(function (r) { return [r.id, r.name]; }), placeDevs.lid === lid ? placeDevs.sig : '']);
+  var k = JSON.stringify([lid, name, placeTab, placeManage, mem.map(function (r) { var s = r.site || {}; return [r.id, r.name, r.role, routerUp(r), r.reachable, r.access, s.mode, s.upstream, s.lan, s.link]; }), others.map(function (r) { return [r.id, r.name]; }), placeDevs.lid === lid ? placeDevs.sig : '']);
   loadPlaceDevs(sel);
   if (k === placeKey) return;
   placeKey = k;
@@ -1422,27 +1449,44 @@ function renderPlace(all) {
   var per = {}; devs.forEach(function (d) { per[d.router_id] = (per[d.router_id] || 0) + 1; });
   var plOwn = mem.some(function (r) { return (r.access || 'owner') === 'owner'; });
   var plView = !plOwn && mem.every(function (r) { return r.access === 'view'; });
-  var ms = main.site || {}, allUp = mem.every(routerUp), anyUp = mem.some(routerUp);
-  var down = mem.filter(function (r) { return !routerUp(r); }).map(function (r) { return r.name; });
+  var up = function (r) { return placeUp(r, mem); };
+  var ms = main.site || {}, allUp = mem.every(up), anyUp = mem.some(up);
+  var down = mem.filter(function (r) { return !up(r); }).map(function (r) { return r.name; });
+  // routers with a network of their own (main router, Router 2) in the chain; Mode 3 nodes inside the router above them
+  var tops = mem.filter(function (r) { return !isNodeR(r); });
+  if (!tops.length) tops = mem.slice(0, 1);
+  var kids = {}, nNodes = 0;
+  mem.forEach(function (r) { if (tops.indexOf(r) >= 0) return; var p = nodeParent(r, mem) || tops[0]; (kids[p.id] = kids[p.id] || []).push(r); nNodes++; });
 
   // Internet -> main router -> each following router
   // Every box is a button: a router opens that router; Internet opens the main router at its internet lines.
   var chain = '<button type="button" class="pl-node pl-go" data-ptab="r' + main.id + '" data-pgo="lines" title="Internet lines of ' + esc(main.name) + '">' +
       '<span class="ni">' + ic('globe') + '</span><span class="nt"><b>Internet</b><span>' +
       esc(ms.active_isp || (routerUp(main) ? 'Connected' : 'No line up')) + (ms.public_ip ? ' · ' + esc(ms.public_ip) : '') + '</span></span></button>';
-  mem.forEach(function (r) {
-    chain += '<div class="pl-link' + (routerUp(r) ? '' : ' off') + '">' + ic('arrow') + '</div>' +
+  var nDev = function (r) { return (per[r.id] || 0) + ' device' + ((per[r.id] || 0) === 1 ? '' : 's'); };
+  tops.forEach(function (r) {
+    var ks = kids[r.id] || [];
+    chain += '<div class="pl-link' + (routerUp(r) ? '' : ' off') + '">' + ic('arrow') + '</div><div class="pl-group">' +
       '<button type="button" class="pl-node pl-go' + (r.role === 'main' ? ' main' : '') + (placeTab === 'r' + r.id ? ' on' : '') + '" data-ptab="r' + r.id + '" title="Open ' + esc(r.name) + '">' +
       '<span class="ni">' + ic('router') + '</span><span class="nt"><b>' + esc(r.name) + '</b><span>' +
       (r.role === 'main' ? 'Main router · decides' : 'Follows ' + esc(main.name)) + '</span><span>' +
-      (routerUp(r) ? (per[r.id] || 0) + ' device' + ((per[r.id] || 0) === 1 ? '' : 's') : (r.reachable ? 'No internet' : 'Offline')) + '</span></span></button>';
+      (routerUp(r) ? nDev(r) : (r.reachable ? 'No internet' : 'Offline')) + '</span></span></button>' +
+      (ks.length ? '<div class="pl-nodes">' + ks.map(function (n) {
+        var s = n.site || {};
+        var via = s.link === 'mesh' ? ' · over the Wi-Fi mesh' : (s.link === 'wifi' ? ' · over Wi-Fi' : (s.link === 'cable' ? ' · by cable' : ''));
+        return '<button type="button" class="pl-node pl-go sub' + (placeTab === 'r' + n.id ? ' on' : '') + '" data-ptab="r' + n.id + '" title="Open ' + esc(n.name) + '">' +
+          '<span class="ni">' + ic('wifi') + '</span><span class="nt"><b>' + esc(n.name) + '</b><span>Mesh point of ' + esc(r.name) + via + '</span><span>' +
+          (up(n) ? nDev(n) : (n.reachable ? 'No internet' : 'Offline')) + '</span></span></button>';
+      }).join('') + '</div>' : '') + '</div>';
   });
 
   var rows = mem.map(function (r) {
-    return '<div class="pl-r"><span class="dot' + (routerUp(r) ? ' live' : '') + '" style="color:' + (routerUp(r) ? 'var(--ok)' : 'var(--bad)') + '"></span>' +
-      '<div class="rn"><b>' + esc(r.name) + '</b><span>' + (r.role === 'main' ? 'Main router: holds the rules and makes the decisions' : 'Follows ' + esc(main.name) + ': same rules, reports what it sees') + '</span></div>' +
-      '<span class="chip' + (r.role === 'main' ? ' main' : '') + '">' + (r.role === 'main' ? 'Main' : 'Follows') + '</span>' +
-      (r.role !== 'main' ? '<button class="btn sm" data-pl-main="' + r.id + '">Make main</button>' : '') +
+    var nd = isNodeR(r) && r.role !== 'main', par = nd ? nodeParent(r, mem) : null;
+    return '<div class="pl-r"><span class="dot' + (up(r) ? ' live' : '') + '" style="color:' + (up(r) ? 'var(--ok)' : 'var(--bad)') + '"></span>' +
+      '<div class="rn"><b>' + esc(r.name) + '</b><span>' + (r.role === 'main' ? 'Main router: holds the rules and makes the decisions' :
+        (nd ? 'Mesh point of ' + esc(par ? par.name : main.name) + ': more Wi-Fi and ports on its network, same rules' : 'Follows ' + esc(main.name) + ': same rules, reports what it sees')) + '</span></div>' +
+      '<span class="chip' + (r.role === 'main' ? ' main' : '') + '">' + (r.role === 'main' ? 'Main' : (nd ? 'Mesh point' : 'Follows')) + '</span>' +
+      (r.role !== 'main' && !nd ? '<button class="btn sm" data-pl-main="' + r.id + '">Make main</button>' : '') +
       '<button class="btn ghost sm" data-pl-out="' + r.id + '" title="Take it out of ' + esc(name) + '">' + ic('x', 'sm') + 'Remove</button></div>';
   }).join('');
 
@@ -1455,7 +1499,7 @@ function renderPlace(all) {
 
   box.innerHTML = '<div class="glass place">' +
     '<div class="pl-head"><div class="f-ico">' + ic('building') + '</div><div style="flex:1;min-width:0"><h2 data-pl-name>' + esc(name) + '</h2>' +
-      '<p>' + mem.length + ' router' + (mem.length === 1 ? '' : 's') + ' · one internet connection · ' + devs.length + ' device' + (devs.length === 1 ? '' : 's') + ' connected</p></div>' +
+      '<p>' + tops.length + ' router' + (tops.length === 1 ? '' : 's') + (nNodes ? ' + ' + nNodes + ' mesh point' + (nNodes === 1 ? '' : 's') : '') + ' · one internet connection · ' + devs.length + ' device' + (devs.length === 1 ? '' : 's') + ' connected</p></div>' +
       '<span class="pill ' + (allUp ? 'on' : (anyUp ? 'mid' : 'off')) + '">' + (allUp ? 'All online' : (anyUp ? esc(down.join(', ')) + ' offline' : 'Offline')) + '</span>' +
       (plOwn ? '<button class="btn sm" data-pl-share>' + ic('users', 'sm') + 'Share</button>' +
                '<button class="btn sm" data-pl-manage>' + ic('sliders', 'sm') + (placeManage ? 'Done' : 'Manage routers') + '</button>' +
@@ -1537,7 +1581,8 @@ function paintPeople(lid) {
   if (!main) return;
   var place = main.location || 'this place';
   var gm = (X[main.id] || {}).guests;
-  var devs = placeDevs.lid === lid ? placeDevs.list : [];
+  var rk = notPlaceRouter(placeRouterKeys(mem));
+  var devs = (placeDevs.lid === lid ? placeDevs.list : []).filter(rk);
   var waiting = [];
   mem.forEach(function (m) {
     var g = (X[m.id] || {}).guests;
@@ -1557,7 +1602,7 @@ function paintPeople(lid) {
     var x = by[w.mac] || (by[w.mac] = { mac: w.mac, ip: w.ip, host: w.host, router: w.router, role: w.role, online: true });
     if (!x.signed) x.waiting = true;
   });
-  var rowsAll = Object.keys(by).map(function (m) { return by[m]; });
+  var rowsAll = Object.keys(by).map(function (m) { return by[m]; }).filter(rk);
   // The title: the person who signed in; but a sign-in made with "Allow" only carries the device's own network name
   // (person = host, e.g. "Baytaar-7A6B"), so then the name given to the device wins ("Podcast Floor - Linksys EA8100").
   rowsAll.forEach(function (x) {

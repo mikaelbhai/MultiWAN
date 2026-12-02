@@ -2619,6 +2619,13 @@ views.mode = function () {
   }
   $$('.mode-tile').forEach(function (b) { b.onclick = function () { show(b.getAttribute('data-mode')); }; });
   show(pick);
+  // Already Router 2: the address box shows this router's real network, not the 192.168.2.1 example. Before Dec 2 2026
+  // it always showed 192.168.2.1, and "Apply change" would have moved a Router 2 on 192.168.20.1 to another network.
+  if (cur === 'router2') api('/lan').then(function (l) {
+    var ip = $('#r2-ip'), mk = $('#r2-mask');
+    if (ip && l && l.ipaddr && ip.value === '192.168.2.1') ip.value = String(l.ipaddr).split('/')[0];
+    if (mk && l && l.netmask && mk.value === '255.255.255.0') mk.value = l.netmask;
+  }).catch(function () {});
 
   /* Mode 3 in one step: connect (Wi-Fi or cable), the router checks what is on the other end (lib/node.sh node_probe),
      then the one question: the same Wi-Fi name and password, or its own. */
