@@ -97,18 +97,102 @@ node_mesh_root() {         # <on 1|0> <mesh id> <mesh password> <channel>
         node_roaming_on
         node_mesh_iface "$2" "$3" "$4" || { json_error "This router has no 5 GHz radio for the mesh."; return 1; }
         uci set mwadmin.mesh='mesh'; uci set mwadmin.mesh.enabled='1'; uci set mwadmin.mesh.id="$2"; uci set mwadmin.mesh.channel="${4:-36}"
+        # a node may be linked by cable too: spanning tree, with this router as the root (see node_stp)
+        [ "$(cat /etc/mwadmin/mode 2>/dev/null)" = node ] || node_stp 1 $NODE_STP_ROOT
     else
         uci -q delete wireless.mwmesh
         uci set mwadmin.mesh='mesh'; uci set mwadmin.mesh.enabled='0'
+        [ "$(cat /etc/mwadmin/mode 2>/dev/null)" = node ] || node_stp 0
     fi
-    uci commit wireless; uci commit mwadmin
-    [ -n "$MW_DRY" ] || ( sleep 1; wifi reload ) >/dev/null 2>&1 &
+    uci commit wireless; uci commit mwadmin; uci commit network
+    # network reload: the bridge picks up spanning tree (a few seconds' pause on the home ports, once)
+    [ -n "$MW_DRY" ] || ( sleep 1; /etc/init.d/network reload; wifi reload ) >/dev/null 2>&1 &
     json_ok "$(jstr message "$([ "$1" = 1 ] && echo 'Mesh for nodes is on. Wireless nodes join with the mesh name and password shown here.' || echo 'Mesh for nodes is off.')")"
 }
 
 node_mesh_get() {
     local s r; s=$(node_ap_ifaces | head -n1); r=$(node_radio_of_band 5g)
-    json_ok "$(jbool enabled "$([ "$(uci -q get mwadmin.mesh.enabled)" = 1 ] && [ -n "$(uci -q get wireless.mwmesh)" ] && echo 1 || echo 0)"),$(jstr id "$(uci -q get wireless.mwmesh.mesh_id)"),$(jstr key "$(uci -q get wireless.mwmesh.key)"),$(jstr channel "$(uci -q get wireless.${r:-x}.channel)"),$(jstr ssid "$(uci -q get wireless.$s.ssid)"),$(jbool roaming "$([ "$(uci -q get wireless.$s.ieee80211r)" = 1 ] && echo 1 || echo 0)"),$(jbool has_5g "$([ -n "$r" ] && echo 1 || echo 0)"),$(jbool mesh_software "$(node_has_mesh && echo 1 || echo 0)"),$(jnum peers "$(node_mesh_peers)"),$(jbool autojoin "$([ "$(uci -q get mwadmin.mesh.autojoin)" = 0 ] && echo 0 || echo 1)")"
+    json_ok "$(jbool enabled "$([ "$(uci -q get mwadmin.mesh.enabled)" = 1 ] && [ -n "$(uci -q get wireless.mwmesh)" ] && echo 1 || echo 0)"),$(jstr id "$(uci -q get wireless.mwmesh.mesh_id)"),$(jstr key "$(uci -q get wireless.mwmesh.key)"),$(jstr channel "$(uci -q get wireless.${r:-x}.channel)"),$(jstr ssid "$(uci -q get wireless.$s.ssid)"),$(jbool roaming "$([ "$(uci -q get wireless.$s.ieee80211r)" = 1 ] && echo 1 || echo 0)"),$(jbool has_5g "$([ -n "$r" ] && echo 1 || echo 0)"),$(jbool mesh_software "$(node_has_mesh && echo 1 || echo 0)"),$(jnum peers "$(node_mesh_peers)"),$(jbool autojoin "$([ "$(uci -q get mwadmin.mesh.autojoin)" = 0 ] && echo 0 || echo 1)"),$(jstr backhaul "$(node_backhaul)")"
+}
+
+# ---- wired backhaul with the Wi-Fi mesh as backup (Dec 2 2026) ------------------------------------------------------------
+# A node can be linked to its main router by cable AND by the Wi-Fi mesh at the same time. Both in one bridge would be a
+# loop, so the home bridge runs spanning tree (STP) on the main router and on every node: the bridges send each other a
+# hello every second over every link, and each node uses its best link to the main router (a cable, cost 4-19, always
+# beats the mesh, 100) and blocks the other. A cable that is pulled out is noticed at once; a cable that stays plugged
+# in but carries nothing (a dead switch, a broken wire) is noticed when 6 seconds of hellos are missing. The mesh then
+# takes over after 2 x 4 seconds (listening, learning). When the cable works again it takes over the same way.
+# No extra pinging: the hellos ARE the check. The main router gets the lowest priority, so it is always the root.
+NODE_STP_ROOT=4096
+NODE_STP_NODE=32768
+node_brsect() {            # the uci section of the br-lan device
+    if [ "$(uci -q get network.br_lan.name)" = "br-lan" ]; then echo br_lan; return; fi
+    uci -q show network | sed -n "s/^network\.\([^.]*\)\.name='br-lan'$/\1/p" | head -n1
+}
+node_stp() {               # <1|0> [priority]: spanning tree on the home bridge
+    local d; d=$(node_brsect); [ -n "$d" ] || return 1
+    if [ "$1" = "1" ]; then
+        uci set network.$d.stp='1'
+        uci set network.$d.hello_time='1'
+        uci set network.$d.max_age='6'
+        uci set network.$d.forward_delay='4'
+        uci set network.$d.priority="${2:-$NODE_STP_NODE}"
+    else
+        uci set network.$d.stp='0'
+        uci -q delete network.$d.hello_time; uci -q delete network.$d.max_age
+        uci -q delete network.$d.forward_delay; uci -q delete network.$d.priority
+    fi
+    return 0
+}
+# What links this node to the main router now: "cable <port>", "mesh <interface>", or nothing (not a node, no STP yet,
+# or this bridge is the root itself). From the kernel bridge: its root port is the link it uses.
+NODE_BR=${NODE_BR:-/sys/class/net/br-lan}
+NODE_NET=${NODE_NET:-/sys/class/net}
+node_backhaul() {
+    local rp p n
+    rp=$(cat "$NODE_BR/bridge/root_port" 2>/dev/null)
+    case "$rp" in ''|0|*[!0-9]*) return 0 ;; esac
+    for p in "$NODE_BR"/brif/*; do
+        [ -f "$p/port_no" ] || continue
+        [ $(( $(cat "$p/port_no") )) -eq "$rp" ] || continue
+        n=${p##*/}
+        if [ -e "$NODE_NET/$n/phy80211" ]; then echo "mesh $n"; else echo "cable $n"; fi
+        return 0
+    done
+}
+node_backhaul_text() {     # <backhaul> -> words for people
+    case "$1" in
+        cable*) echo "by cable (port ${1#cable })" ;;
+        mesh*)  echo "over the Wi-Fi mesh" ;;
+    esac
+}
+# A mesh turned on by older software (before Dec 2 2026) has no fast roaming or spanning tree yet: add them when a node
+# joins. Only what is missing, so a join to an up-to-date router restarts nothing.
+node_root_fixups() {
+    local w=0 n=0
+    node_roaming_on && { uci commit wireless; w=1; }
+    if [ "$(cat /etc/mwadmin/mode 2>/dev/null)" != node ] && [ "$(uci -q get network.$(node_brsect).stp)" != 1 ]; then
+        node_stp 1 $NODE_STP_ROOT && { uci commit network; n=1; }
+    fi
+    [ -n "$MW_DRY" ] && return 0
+    if [ $n = 1 ]; then ( sleep 1; /etc/init.d/network reload; wifi reload ) >/dev/null 2>&1 &
+    elif [ $w = 1 ]; then ( sleep 1; wifi reload ) >/dev/null 2>&1 &
+    fi
+    return 0
+}
+# nodewatch.sh runs this once a minute on a node: an event when the link changes (the cable failed, or works again)
+node_backhaul_watch() {
+    [ "$(cat "${MODE_FILE:-/etc/mwadmin/mode}" 2>/dev/null)" = node ] || return 0
+    local now was f="$MW_RUN/backhaul"
+    now=$(node_backhaul); [ -n "$now" ] || return 0
+    was=$(cat "$f" 2>/dev/null); echo "$now" > "$f"
+    [ -n "$was" ] && [ "${was%% *}" != "${now%% *}" ] || return 0
+    log "link to the main router is now $(node_backhaul_text "$now") (was $(node_backhaul_text "$was"))"
+    if [ "${now%% *}" = mesh ]; then
+        sh /usr/lib/mwadmin/events.sh add sys warn "The cable to the main router stopped working; this node now uses the Wi-Fi mesh" >/dev/null 2>&1
+    else
+        sh /usr/lib/mwadmin/events.sh add sys info "The cable to the main router works again; this node uses it instead of the Wi-Fi mesh" >/dev/null 2>&1
+    fi
 }
 
 # how many other mesh points this router hears now (every mesh interface)
@@ -245,10 +329,13 @@ node_join() {              # <via wifi|cable> <from address>
     s=$(node_ap_ifaces | head -n1)
     ssid=$(uci -q get wireless.$s.ssid); key=$(uci -q get wireless.$s.key); enc=$(uci -q get wireless.$s.encryption)
     id=""; mkey=""; ch=""
-    if [ "$via" = "wifi" ]; then
-        r=$(node_radio_of_band 5g) || { json_error "$name has no 5 GHz radio, so it cannot run a mesh."; return; }
+    r=$(node_radio_of_band 5g)
+    [ "$via" = "wifi" ] && [ -z "$r" ] && { json_error "$name has no 5 GHz radio, so it cannot run a mesh."; return; }
+    # by Wi-Fi the mesh is the link; by cable it is the backup link (the cable first, the mesh when the cable fails)
+    if [ -n "$r" ]; then
         if [ -n "$(uci -q get wireless.mwmesh)" ]; then
             id=$(uci -q get wireless.mwmesh.mesh_id); mkey=$(uci -q get wireless.mwmesh.key); ch=$(uci -q get wireless.$r.channel)
+            node_root_fixups
         else
             # Mesh for nodes was off: turn it on now (in the background: the first time it installs the mesh software)
             id=$(uci -q get mwadmin.mesh.id); mkey=$(uci -q get mwadmin.mesh.key); ch=$(uci -q get mwadmin.mesh.channel)
@@ -263,7 +350,7 @@ node_join() {              # <via wifi|cable> <from address>
             log "mesh for nodes turned on by itself: a new node asked from $2"
         fi
     else
-        # by cable: the same Wi-Fi with fast roaming on both, so phones move between them
+        # by cable, and no 5 GHz here: the same Wi-Fi with fast roaming on both, so phones move between them
         node_roaming_on && { uci commit wireless; ( sleep 1; wifi reload ) >/dev/null 2>&1 & }
     fi
     log "a new node joins by $via from $2"
@@ -421,8 +508,15 @@ node_probe() {             # <wifi|cable>; Wi-Fi details in $NODE_PROBE_DIR/req.
         none)    node_pstate failed "Nothing found on the cable. Plug the cable from the other router into this router's internet (WAN) port, wait a few seconds and press Check cable again."; return 1 ;;
         baytaar) j=$(curl -s -m 20 --interface "$gdev" -H 'Content-Type: application/json' -d '{"via":"cable"}' "http://$ggw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
                  if [ "$(node_jv "$j" ok)" != "true" ]; then node_pstate failed "$name is a Baytaar router, but it did not answer: $(node_jv "$j" error)" baytaar "$name"; return 1; fi
-                 node_env NODE_UPLINK cable NODE_SSID "$(node_jv "$j" ssid)" NODE_KEY "$(node_jv "$j" key)"
-                 node_pstate done "Connected by cable to $name, a Baytaar router. Both get the same Wi-Fi with fast roaming, so phones move between them by themselves." baytaar "$name" "$(node_jv "$j" ssid)" ;;
+                 if [ -n "$(node_jv "$j" mesh_id)" ] && node_radio_of_band 5g >/dev/null; then
+                     # the cable first, the Wi-Fi mesh as backup (spanning tree picks; see node_stp)
+                     node_env NODE_UPLINK mesh NODE_SSID "$(node_jv "$j" ssid)" NODE_KEY "$(node_jv "$j" key)" \
+                         NODE_MESH_ID "$(node_jv "$j" mesh_id)" NODE_MESH_KEY "$(node_jv "$j" mesh_key)" NODE_CHANNEL "$(node_jv "$j" channel)"
+                     node_pstate done "Connected by cable to $name, a Baytaar router. It uses the cable, and the Wi-Fi mesh by itself if the cable stops working. Both get the same Wi-Fi with fast roaming, so phones move between them by themselves." baytaar "$name" "$(node_jv "$j" ssid)"
+                 else
+                     node_env NODE_UPLINK cable NODE_SSID "$(node_jv "$j" ssid)" NODE_KEY "$(node_jv "$j" key)"
+                     node_pstate done "Connected by cable to $name, a Baytaar router. Both get the same Wi-Fi with fast roaming, so phones move between them by themselves." baytaar "$name" "$(node_jv "$j" ssid)"
+                 fi ;;
         *)       node_env NODE_UPLINK cable NODE_SSID "$cur_ssid" NODE_KEY "$cur_key"
                  if [ "$kind" = "old" ]; then
                      node_pstate done "The cable goes to a Baytaar router with older software: update it to share its Wi-Fi. Until then this router is a plain access point on its network." old "" "$cur_ssid"

@@ -22,7 +22,9 @@ configure_uhttpd() {
     # In AP mode the LAN is a DHCP client, so there is no configured ipaddr.
     # Fall back to the address actually assigned to br-lan.
     if [ -z "$lan_ip" ]; then
-        lan_ip=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+        # the DHCP address (netifd), not just the first address on br-lan: that may be an old alias (Dec 2 2026)
+        lan_ip=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+        [ -n "$lan_ip" ] || lan_ip=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
         is_router=0
     fi
 
@@ -192,6 +194,14 @@ start_service() {
         uci set dhcp.@dnsmasq[0].localuse='0'; uci commit dhcp
         ln -sf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf
         logger -t mwadmin "DNS server is off here, so the router now uses its upstream DNS itself"
+    fi
+    # The same routers (lan by DHCP) kept the fixed panel alias and block-page address from their own network; on the
+    # other router's network they can clash with real devices. Removed once (modeswitch.sh apply_ap_mode does it now).
+    if [ "$(uci -q get network.lan.proto)" = dhcp ] && { uci -q get network.lan_admin >/dev/null || uci -q get network.lan_block >/dev/null; }; then
+        uci -q delete network.lan_admin; uci -q delete network.lan_block; uci commit network
+        /etc/init.d/network reload
+        logger -t mwadmin "removed the fixed panel and block-page addresses: this router gets its address from another router"
+        sleep 3
     fi
 
     configure_uhttpd || return 1

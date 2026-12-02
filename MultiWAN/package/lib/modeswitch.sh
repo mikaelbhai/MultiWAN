@@ -107,6 +107,12 @@ apply_ap_mode() {
     uci -q delete network.wan3
     uci -q delete network.guest
     uci -q delete network.br_guest
+    # The panel alias (.254) and the block-page address (.253) are FIXED addresses from the router's own network. On
+    # somebody else's network they could clash with real devices there, and the panel picked one of them instead of
+    # the address it got by DHCP (found Dec 2 2026 on the first kept Mode 3 switch: the panel on 192.168.1.254 while
+    # the router was 192.168.20.73). An AP has no block page of its own anyway (no DNS, no firewall).
+    uci -q delete network.lan_admin
+    uci -q delete network.lan_block
 
     # --- LAN becomes a client of the upstream router -------------------------
     uci set network.lan.device='br-lan'
@@ -244,8 +250,10 @@ apply_node_mode() {
     uci -q delete wireless.mwmesh; uci -q delete wireless.mwsta; uci -q delete network.wwan; uci -q delete network.mwrelay
     case "$NODE_UPLINK" in
         cable)    node_wifi_align "$NODE_SSID" "$NODE_KEY" ;;
+        # mesh: the Wi-Fi mesh, and every port is in the bridge too, so a cable to the main router is used first
         mesh)     node_wifi_align "$NODE_SSID" "$NODE_KEY"
-                  node_mesh_iface "$NODE_MESH_ID" "$NODE_MESH_KEY" "$NODE_CHANNEL" || return 1 ;;
+                  node_mesh_iface "$NODE_MESH_ID" "$NODE_MESH_KEY" "$NODE_CHANNEL" || return 1
+                  node_stp 1 $NODE_STP_NODE ;;
         repeater) node_repeater "$NODE_REP_BAND" "$NODE_REP_SSID" "$NODE_REP_KEY" "$NODE_REP_ENC" "$NODE_SSID" "$NODE_KEY" || return 1 ;;
         *) return 1 ;;
     esac

@@ -44,6 +44,8 @@ nw_history() {   # keep the panel's "line and node history" in step
 }
 
 nw_tick() {
+    # a node: which link to the main router it uses (cable or the Wi-Fi mesh), an event when that changes
+    ( . /usr/lib/mwadmin/node.sh; node_backhaul_watch ) 2>/dev/null
     local n name mac kind ip st fails last f
     mkdir -p "$NW_DIR"
     for n in $(uci show mwadmin 2>/dev/null | sed -n 's/^mwadmin\.\([a-z0-9_]*\)=node$/\1/p'); do

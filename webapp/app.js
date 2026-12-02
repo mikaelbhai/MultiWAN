@@ -2602,7 +2602,8 @@ views.mode = function () {
     '</div></div>' +
 
     // Router 2 (or a main router) is the root of the mesh that wireless nodes join
-    (cur === 'node' ? '' :
+    (cur === 'node' ?
+    '<div class="card"><div class="card-head"><h3>Link to the main router</h3></div><div class="card-body" id="node-link"><span class="badge">checking…</span></div></div>' :
     '<div class="card"><div class="card-head"><h3>Mesh for nodes</h3></div><div class="card-body" id="mesh-card"><span class="badge">checking…</span></div></div>'));
 
   function tile(id, n, t, sub) {
@@ -2733,6 +2734,17 @@ views.mode = function () {
         .catch(function (e) { toast(e.message, 'error'); b.disabled = false; });
     };
   }).catch(function () { var el = $('#mesh-card'); if (el) el.innerHTML = '<p class="hint" style="margin:0">Not available on this router yet.</p>'; });
+
+  // ---- a node: which link to the main router it uses now (lib/node.sh node_backhaul: cable first, the Wi-Fi mesh as backup)
+  if (cur === 'node') api('/wifi/mesh').then(function (m) {
+    var el = $('#node-link'); if (!el) return;
+    var b = m.backhaul || '', mesh = !!m.id;
+    var now = b.indexOf('cable') === 0 ? '<span class="badge ok">By cable</span> port ' + esc(b.slice(6))
+      : b.indexOf('mesh') === 0 ? '<span class="badge warn">Over the Wi-Fi mesh</span>' : '<span class="badge">Checking…</span>';
+    el.innerHTML = '<p style="margin:0 0 8px">' + now + '</p><p class="hint" style="margin:0">' +
+      (mesh ? 'This node uses a cable to the main router when there is one, and the Wi-Fi mesh by itself when the cable is unplugged or stops working (it switches within about 15 seconds, and back again when the cable works).'
+            : 'This node is linked by cable only.') + '</p>';
+  }).catch(function () { var el = $('#node-link'); if (el) el.innerHTML = '<p class="hint" style="margin:0">Not available on this router yet.</p>'; });
 };
 
 /* ======================= system ======================= */

@@ -120,3 +120,35 @@ Three faults, all in AP mode / Mode 3 / Router 2 without DHCP (anything where la
    "mode switch kept by itself" plus an event. Router 2 / Router modes still need a confirm.
 
 Tests: scratchpad t_fw/test_keep.sh (27). Bundle 1.1.0.202612021722.
+
+Result on hardware (Dec 2 2026, 18:15): with 1722, Router-2's cable switch was kept by itself in 1 second after its
+DHCP lease ("mode switch kept by itself: it reaches 192.168.20.1 on its new connection (lan)"). It also showed the
+panel moving to 192.168.1.254: the saved Mode 1 profile brings its fixed panel alias (.254) and block-page address
+(.253) along. On another router's network those can clash with real devices. apply_ap_mode now deletes lan_admin and
+lan_block; init.d/mwadmin removes them once on routers switched earlier; the panel, the hotplug and mw_lan_addr take
+the DHCP address from netifd (ubus) before the first address on br-lan.
+
+## 2026-12-02 (evening): cable first, the Wi-Fi mesh as backup (like Google Wifi's wired backhaul)
+
+A node joined to a Baytaar router (by cable or by Wi-Fi) now gets the mesh AND uses every port, so it can be linked
+both ways at once. One bridge with two links is a loop, so the main router and its nodes run spanning tree on br-lan
+(`node_stp`: hello 1 s, max age 6 s, forward delay 4 s; main router priority 4096 so it is always the root, nodes
+32768). Each node uses its cheapest path to the root: a cable (cost 4 at 1 Gb/s, 19 at 100 Mb/s) beats the mesh (100).
+
+* Cable pulled out: noticed at once, the mesh forwards after 2 x 4 s (about 8 s).
+* Cable plugged in but dead (switch off, broken wire): 6 s without hellos, then 8 s: about 14 s.
+* Cable works again: it takes over the same way, the mesh port is blocked (stays peered, ready).
+No separate pinging: the bridges' own hellos (every second, over every link) are the check.
+
+Where: node.sh `node_stp`, `node_backhaul` (the kernel bridge's root port: cable or mesh), `node_backhaul_watch`
+(nodewatch.sh, once a minute: an event when the link changes), `node_root_fixups` (a mesh turned on by older
+software gets roaming and spanning tree when a node joins). `node_join` by cable hands over the mesh too when both
+have 5 GHz; `node_probe` cable then writes uplink "mesh". `node_mesh_root` turns spanning tree on and off with the
+mesh (a network reload: a few seconds' pause on the home ports, once). The node's Operating mode page shows "Link to
+the main router: By cable / Over the Wi-Fi mesh". Plain access points (not a Baytaar router upstream) stay cable only,
+without spanning tree.
+
+Caution: spanning tree hellos also go out of the main router's home ports. A managed switch with BPDU guard on its
+port would shut that port. Home switches ignore them.
+
+Tests: t_fw/test_backhaul.sh (24), test_node.sh (45), test_keep.sh (32).
