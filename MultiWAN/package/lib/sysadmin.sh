@@ -191,7 +191,7 @@ api_cron_set() {
 }
 
 # ---------------------------------------------------------------- packages
-PKG_PROTECTED=" base-files busybox kernel libc dropbear uhttpd uhttpd-mod-ubus rpcd ubus ubusd procd netifd firewall4 nftables-json fstools apk-mbedtls apk-openssl opkg mtd ucode jshn jsonfilter uci dnsmasq odhcpd-ipv6only wpad-basic-mbedtls mwan3 "
+PKG_PROTECTED=" base-files busybox kernel libc dropbear uhttpd uhttpd-mod-ubus rpcd ubus ubusd procd netifd firewall4 nftables-json fstools apk-mbedtls apk-openssl opkg mtd ucode jshn jsonfilter uci dnsmasq odhcpd-ipv6only wpad-basic-mbedtls wpad-mbedtls wpad-mesh-mbedtls mwan3 "
 
 pkg_name_valid() { case "$1" in ''|-*|*[!a-z0-9._+-]*) return 1 ;; esac; [ ${#1} -le 64 ]; }
 

@@ -75,6 +75,8 @@ mwan3_mode() {
 . /usr/lib/mwadmin/caps.sh
 # Mode 3 (node: cable, mesh, repeater), the Wi-Fi scan and the mesh for nodes (/mode/node, /wifi/scan, /wifi/mesh).
 . /usr/lib/mwadmin/node.sh
+# WPS push button for the main Wi-Fi (/wifi/wps, /wifi/wps/start).
+. /usr/lib/mwadmin/wps.sh
 
 # A value for a shell file that is sourced: single-quoted, so nothing in it (a Wi-Fi password) is ever run.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
@@ -2901,6 +2903,9 @@ api_dispatch() {
         /wifi/radio:POST)         api_wifi_radio_set ;;
         /wifi/simple:GET)         api_wifi_simple_get ;;
         /wifi/simple:POST)        api_wifi_simple_set ;;
+        /wifi/wps:GET)            api_wifi_wps_get ;;
+        /wifi/wps:POST)           api_wifi_wps_set ;;
+        /wifi/wps/start:POST)     api_wifi_wps_start ;;
 
         /firewall:GET)            api_fw_get ;;
         /firewall/forward/add:POST) api_fw_forward_add ;;

@@ -1630,10 +1630,12 @@ views.wifi = function () {
       '<div class="alert alert-warn"><strong>WPA3 needs a package change.</strong>' +
         'The stock image ships <code>wpad-basic-mbedtls</code>, which cannot do SAE. ' +
         'Install <code>wpad-mbedtls</code> in its place before selecting a WPA3 mode.</div>' +
-      radios + nets +
+      radios + nets + wpsCard() +
       '<div class="card"><div class="card-head"><h3>Connected clients</h3></div><div class="card-body tight">' +
       '<div class="tbl-wrap"><table><thead><tr><th>MAC</th><th>Interface</th><th>Signal</th></tr></thead>' +
       '<tbody>' + clients + '</tbody></table></div></div></div>');
+
+    paintWps();
 
     $$('[data-radio]').forEach(function (b) {
       var id = b.getAttribute('data-radio');
@@ -1659,6 +1661,74 @@ views.wifi = function () {
     });
   }).catch(function (e) { toast(e.message, 'error'); });
 };
+
+/* WPS: a device joins the main Wi-Fi with the WPS button instead of the password (lib/wps.sh). */
+var wpsTimer = null;
+function wpsCard() {
+  return '<div class="card" id="wps-card"><div class="card-head"><div><h3>WPS (push button)</h3>' +
+    '<p>Connect a phone, printer or TV without typing the Wi-Fi password.</p></div>' +
+    '<span class="badge" id="wps-badge">…</span></div><div class="card-body" id="wps-body"><p class="hint" style="margin:0">Loading…</p></div></div>';
+}
+function wpsPoll(ms) { clearTimeout(wpsTimer); wpsTimer = setTimeout(function () { if ($('#wps-body')) paintWps(); }, ms); }
+function paintWps() {
+  api('/wifi/wps').then(function (w) {
+    var body = $('#wps-body'), badge = $('#wps-badge');
+    if (!body) return;
+    var html = '';
+    if (w.installing) {
+      badge.className = 'badge warn'; badge.textContent = 'Installing';
+      body.innerHTML = '<p>Installing the Wi-Fi software that has WPS. The Wi-Fi drops for about half a minute; ' +
+        'if this page stops answering, wait and reload it.</p><pre class="mono" id="wps-log" style="white-space:pre-wrap;margin:0"></pre>';
+      api('/job').then(function (j) { var l = $('#wps-log'); if (l) l.textContent = j.log || ''; }).catch(function () {});
+      wpsPoll(3000);
+      return;
+    }
+    if (w.on && w.supported) {
+      badge.className = 'badge ' + (w.active ? 'warn' : 'ok');
+      badge.textContent = w.active ? 'Waiting for a device' : 'On';
+      html += w.active
+        ? '<div class="alert alert-info"><strong>Waiting for a device (2 minutes).</strong> Press the WPS button on the device now, ' +
+          'or choose WPS in its Wi-Fi settings.</div>'
+        : (w.result === 'success' ? '<div class="alert alert-info"><strong>The last device joined.</strong>' + (w.peer ? ' (' + esc(w.peer) + ')' : '') + '</div>'
+          : w.result === 'failed' ? '<div class="alert alert-warn"><strong>The last try did not work.</strong> Try again, and press the device\'s WPS button within 2 minutes.</div>' : '');
+      html += '<p>' + (w.button ? 'Press the <strong>WPS button on the router</strong> (a short press), or the button below. ' : 'Press the button below. ') +
+        'Then press WPS on the device within 2 minutes.</p>';
+      if (w.problem) html += '<div class="alert alert-warn">' + esc(w.problem) + '</div>';
+      html += '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn btn-primary" id="wps-start"' + (w.active || w.problem ? ' disabled' : '') + '>Connect a device</button>' +
+        '<button class="btn" id="wps-off">Turn off WPS</button></div>';
+    } else {
+      badge.className = 'badge'; badge.textContent = 'Off';
+      if (w.problem) html += '<div class="alert alert-warn">' + esc(w.problem) + '</div>';
+      html += '<p>WPS is off.' + (w.supported ? '' : ' Turning it on first installs the full Wi-Fi software (it also does WPA3); ' +
+        'the Wi-Fi drops for about half a minute while it changes.') + '</p>' +
+        '<button class="btn btn-primary" id="wps-on"' + (w.problem ? ' disabled' : '') + '>Turn on WPS</button>';
+    }
+    body.innerHTML = html;
+    var on = $('#wps-on'), off = $('#wps-off'), go = $('#wps-start');
+    if (on) on.onclick = function () {
+      on.disabled = true;
+      api('/wifi/wps', { method: 'POST', body: { on: '1' } }).then(function (r) { toast(r.message, 'ok'); wpsPoll(r.job ? 1000 : 4000); })
+        .catch(function (e) { on.disabled = false; toast(e.message, 'error'); });
+    };
+    if (off) off.onclick = function () {
+      off.disabled = true;
+      api('/wifi/wps', { method: 'POST', body: { on: '0' } }).then(function (r) { toast(r.message, 'ok'); wpsPoll(3000); })
+        .catch(function (e) { off.disabled = false; toast(e.message, 'error'); });
+    };
+    if (go) go.onclick = function () {
+      go.disabled = true;
+      api('/wifi/wps/start', { method: 'POST', body: {} }).then(function (r) { toast(r.message, 'ok'); wpsPoll(1000); })
+        .catch(function (e) { go.disabled = false; toast(e.message, 'error'); });
+    };
+    if (w.active) wpsPoll(3000);
+  }).catch(function () {
+    var body = $('#wps-body'); if (!body) return;
+    // the Wi-Fi software is being swapped (or the router is busy): look again shortly
+    body.innerHTML = '<p class="hint" style="margin:0">The router is not answering right now. Trying again…</p>';
+    wpsPoll(5000);
+  });
+}
 
 /* ======================= DNS ======================= */
 
