@@ -382,6 +382,9 @@ button.pl-node.on { background: #fff; border-color: var(--a1); box-shadow: 0 0 0
 .pkg-card { padding: 12px 14px 8px; border-radius: 16px; margin: 0 0 14px; }
 .pkg-tiles .pkg-card { margin: 0; }
 .pkg-h { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin: 0 0 6px; }
+.pkg-card > .sec-h { padding: 6px 2px 10px; margin: 0; }
+.pkg-card > .sec-h h3 { font-size: 15px; }
+.pkg-card.folded > .sec-h { padding-bottom: 4px; }
 .pkg-h span { display: flex; align-items: center; gap: 6px; flex: 1; }
 .pkg-h small { font-weight: 400; opacity: .65; }
 .pkg-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; font-size: 13.5px; }
@@ -3586,7 +3589,10 @@ function openPkgDialog(pkg, slot, ctx) {
 function pkgCard(pkg, slot, ctx) {
   var box = document.createElement('div');
   box.className = 'glass pkg-card';
-  box.innerHTML = '<div class="pkg-h"><span>' + ic('sliders', 'sm') + esc(slot.label || pkg.title) + '</span>' + (pkg.mine ? '' : '<small>from the owner of a shared router</small>') + '</div>';
+  // a section head like the others (.glass > .sec-h): the site's round fold arrow is added to it, and the tile
+  // remembers being folded (data-pkgtile names it)
+  box.setAttribute('data-pkgtile', pkg.name + ':' + slot.slot + (ctx && ctx.router ? ':' + ctx.router.id : ''));
+  box.innerHTML = '<div class="sec-h pkg-h"><h3>' + ic('sliders', 'sm') + esc(slot.label || pkg.title) + (pkg.mine ? '' : ' <small>from the owner of a shared router</small>') + '</h3></div>';
   box.appendChild(pkgFrame(pkg, slot, ctx));
   return box;
 }

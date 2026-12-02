@@ -26,8 +26,18 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; background: transparent; }
   body { font: 500 13.5px/1.45 var(--sans); color: var(--ink); -webkit-font-smoothing: antialiased; padding: 0 0 4px; }
-  .sum { display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12.5px; margin: 0 0 10px; }
-  .sum span { flex: 1; }
+  html { height: auto; }
+  .sum { display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12.5px; margin: 0 0 10px; cursor: pointer; user-select: none; }
+  .sum > .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.shut .sum { margin: 0; }
+  body.shut .all, body.shut section { display: none; }
+  /* the website's round fold arrow */
+  .fold { all: unset; box-sizing: border-box; flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+          color: var(--ink-3); background: var(--inset); border: 1px solid var(--line); transition: color .2s; }
+  .fold:hover { color: var(--ink); }
+  .fold:focus-visible { outline: 2px solid var(--a1); outline-offset: 2px; }
+  .fold svg { width: 16px; height: 16px; stroke-width: 2.4; transition: transform .25s; }
+  body.shut .fold svg { transform: rotate(180deg); }
   .all { font: 700 12px var(--sans); color: var(--a1); background: none; border: 0; padding: 2px 0; cursor: pointer; }
   .all:hover { text-decoration: underline; }
   .place { background: var(--solid); border: 1px solid var(--line); border-radius: 16px; padding: 0 12px; transition: border-color .2s; }
@@ -92,6 +102,7 @@ var ICON = {
   globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   router: '<rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6.01 18H6"/><path d="M10.01 18H10"/><path d="M15 10v4"/><path d="M17.84 7.17a4 4 0 0 0-5.66 0"/><path d="M20.66 4.34a8 8 0 0 0-11.31 0"/>',
   chev: '<path d="m9 18 6-6-6-6"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
   wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/>'
 };
 function ic(n) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[n] + '</svg>'; }
@@ -117,13 +128,17 @@ function row(cls, icon, name, sub, st) {
 
 // which places are open; all folded at first so the tile stays short. Kept while the page is open (the sandbox has
 // no storage), across the 2-minute refreshes.
-var opened = {}, meshOpen = {}, lastRouters = [], lastKeys = [];
-function toggle(k) { opened[k] = !opened[k]; draw(lastRouters); }
-function toggleAll() { var all = lastKeys.every(function (k) { return opened[k]; }); lastKeys.forEach(function (k) { opened[k] = !all; }); draw(lastRouters); }
+var opened = {}, meshOpen = {}, shut = false, lastRouters = [], lastKeys = [];
+function save() { try { baytaar.store.set('view', { shut: shut, opened: opened, mesh: meshOpen }).catch(function () {}); } catch (e) {} }
+// the frame is only as tall as what shows (the website grows it by itself, but never shrinks it)
+function fit() { var h = Math.ceil(document.getElementById('out').getBoundingClientRect().height) + 6; try { baytaar.resize(h); } catch (e) {} }
+function toggle(k) { opened[k] = !opened[k]; save(); draw(lastRouters); }
+function toggleAll() { var all = lastKeys.every(function (k) { return opened[k]; }); lastKeys.forEach(function (k) { opened[k] = !all; }); save(); draw(lastRouters); }
 document.addEventListener('click', function (e) {
-  var b = e.target.closest && e.target.closest('[data-k],[data-all],[data-mesh]');
+  var b = e.target.closest && e.target.closest('[data-k],[data-all],[data-mesh],.sum');
   if (!b) return;
-  if (b.hasAttribute('data-mesh')) { var m = b.getAttribute('data-mesh'); meshOpen[m] = !meshOpen[m]; draw(lastRouters); }
+  if (b.classList.contains('sum')) { shut = !shut; save(); draw(lastRouters); return; }
+  if (b.hasAttribute('data-mesh')) { var m = b.getAttribute('data-mesh'); meshOpen[m] = !meshOpen[m]; save(); draw(lastRouters); }
   else if (b.hasAttribute('data-all')) toggleAll(); else toggle(b.getAttribute('data-k'));
 });
 
@@ -184,11 +199,16 @@ function draw(routers) {
   order.forEach(function (k) { add(drawPlace(k, places[k].slice(), false)); });
   if (loose.length) add(drawPlace('Not in a place', loose, true));
   var allOpen = lastKeys.every(function (k) { return opened[k]; });
+  var off = routers.filter(function (r) { return !r.online; }).length;
+  var chip = !routers.length ? '' : (!off ? '<span class="chip ok">All online</span>' : '<span class="chip ' + (off < routers.length ? 'warn' : 'bad') + '">' + off + ' offline</span>');
   var sum = (order.length ? plural(order.length, 'place') + ' · ' : '') + plural(nR, 'router') + (nN ? ' · ' + plural(nN, 'mesh point') : '');
-  document.getElementById('out').innerHTML = html ? '<p class="sum"><span>' + sum + '</span><button type="button" class="all" data-all="1">' + (allOpen ? 'Hide all' : 'Show all') + '</button></p>' + html : '<p class="muted">No routers on this account yet.</p>';
+  document.getElementById('out').innerHTML = html ? '<div class="sum" title="' + (shut ? 'Open' : 'Fold away') + '"><span class="txt">' + sum + '</span>' + (shut ? chip : '<button type="button" class="all" data-all="1">' + (allOpen ? 'Hide all' : 'Show all') + '</button>') +
+    '<button type="button" class="fold" aria-label="Fold away or open the map" aria-expanded="' + !shut + '"><svg viewBox="0 0 24 24" aria-hidden="true">' + ICON.up + '</svg></button></div>' + html : '<p class="muted">No routers on this account yet.</p>';
 }
 
 var known = {};      // the last report of each router: kept across refreshes, so a slow one keeps its place in the map
+var _draw = draw;
+draw = function (rs) { document.body.classList.toggle('shut', shut); _draw(rs); requestAnimationFrame(fit); };
 function load() {
   baytaar.routers().then(function (j) {
     var rs = (j && j.routers) || [];
@@ -210,7 +230,17 @@ function load() {
     document.getElementById('out').innerHTML = '<p class="muted">Could not load the routers: ' + esc(e && e.message || e) + '</p>';
   });
 }
-baytaar.ready(function () { load(); setInterval(load, 120000); });
+baytaar.ready(function () {
+  // the remembered view first (quickly, or not at all), then the routers
+  var go = false, start = function () { if (!go) { go = true; load(); setInterval(load, 120000); } };
+  try {
+    baytaar.store.get('view').then(function (v) {
+      if (v && typeof v === 'object') { shut = !!v.shut; opened = v.opened || {}; meshOpen = v.mesh || {}; if (lastRouters.length) draw(lastRouters); }
+      start();
+    }, start);
+  } catch (e) { start(); }
+  setTimeout(start, 4000);
+});
 </script>
 </body>
 </html>
