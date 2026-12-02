@@ -210,3 +210,4 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
 | Dec 1 2026 | owner | Site history: routers hand their site list to the USB drive or the website every 4 hours and delete it; blocked lookups are marked. Bundle 1.1.0.202612012236 built, not published. Website files in step B2 to deploy first. |
 | Dec 2 2026 | owner | Bundle 1.1.0.202612012236 published on mikaelbhai.com/router/fw (sha256 a1a6444f...cd43c). No router updated to it yet. Website files in step B2 still to deploy. |
 | Dec 2 2026 | owner | C2 built in bundle 1.1.0.202612020542: routers move to baytaar.com/router/fw by themselves once step B is done. |
+| Dec 2 2026 | owner | Published on mikaelbhai.com/router/fw: 1.1.0.202612020542 (C2), then 1.1.0.202612020558 (WPS push button; with the Wi-Fi off it turns on 5 GHz). No router updated yet. |
