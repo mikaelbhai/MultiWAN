@@ -152,3 +152,10 @@ Caution: spanning tree hellos also go out of the main router's home ports. A man
 port would shut that port. Home switches ignore them.
 
 Tests: t_fw/test_backhaul.sh (24), test_node.sh (45), test_keep.sh (32).
+
+1827 on Router-2 (Mode 3, cable): after the update the website could not reach it, while Router-1 still saw it and
+the computers behind it online. Cause: 1827's relay asked the panel at the DHCP address (192.168.20.73), but the
+update does not restart the panel service, so the panel still listened on the old alias 192.168.1.254 (the fixes in
+init.d/mwadmin only run when it starts). Fix (next bundle): relay.sh asks the address uhttpd.mwadmin really listens
+on first; setup.sh restarts mwadmin after an update when lan is a DHCP client. Router-2 itself recovers at its next
+start (power cycle), or by itself at its next DHCP renewal (hotplug 94-mwlanaddr, about 6 hours).

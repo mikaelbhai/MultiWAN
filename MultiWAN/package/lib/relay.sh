@@ -19,7 +19,11 @@ PORT=$(uget_d mwadmin.@main[0].port 8080)
 answer() {   # id method path body
     local id="$1" method="$2" path="$3" body="$4" d="/tmp/mwrelay.$1" lan code ctype disp enc
     case "$path" in /cgi-bin/mwadmin/*) ;; *) return ;; esac
-    lan=$(mw_lan_addr)   # not network.lan.ipaddr: empty in AP mode / Mode 3 (Dec 2 2026)
+    # where the panel really listens (init.d/mwadmin wrote it), then this router's address. Not network.lan.ipaddr
+    # alone: empty in AP mode / Mode 3. Not mw_lan_addr alone: after an update the panel can still be on an older
+    # address until it restarts, and then every website call failed (Router-2, Dec 2 2026).
+    lan=$(uci -q get uhttpd.mwadmin.listen_http | tr ' ' '\n' | sed -n "s/:$PORT\$//p" | head -n1)
+    [ -n "$lan" ] || lan=$(mw_lan_addr)
     mkdir -p "$d"
     if [ "$method" = "POST" ]; then
         printf '%s' "$body" > "$d/in"

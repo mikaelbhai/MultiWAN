@@ -103,4 +103,11 @@ fi
 rm -f /tmp/mwadmin-cabundle.pem
 
 echo "$VER" > /etc/mwadmin/fw_version
+
+# AP mode / Mode 3 (home network by DHCP): restart the panel service once, so the fixes init.d/mwadmin makes at start
+# (upstream DNS, no fixed .253/.254 addresses, the panel on the DHCP address) take effect now, not at the next reboot.
+# In the background, a few seconds late: the website's upgrade call is answered first.
+if [ "$(uci -q get network.lan.proto)" = dhcp ]; then
+    ( sleep 5; /etc/init.d/mwadmin restart ) >/dev/null 2>&1 </dev/null &
+fi
 echo "set up $VER"
