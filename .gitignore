@@ -16,7 +16,8 @@ DO-NOT-FLASH/
 *.zip
 *.tar.gz
 *.pdf
-fw/
+fw/*
+!fw/openwrt.json
 openwrt-*/
 linksys-stock/
 
@@ -42,3 +43,11 @@ portal/*.lock
 # Local scratch
 *.log
 __pycache__/
+
+# Installer: the built exe (GitHub release "downloads") and the sign-ins it was given for a new router.
+installer/dist/
+installer/new-router-credentials.txt
+*.exe
+
+# Test scratch folders (MultiWAN/tests)
+MultiWAN/tests/*work/

@@ -119,7 +119,7 @@ Three faults, all in AP mode / Mode 3 / Router 2 without DHCP (anything where la
    (lan, or wwan for a repeater; netifd's running state, not uci) is up with a gateway that answers a ping. Logged as
    "mode switch kept by itself" plus an event. Router 2 / Router modes still need a confirm.
 
-Tests: scratchpad t_fw/test_keep.sh (27). Bundle 1.1.0.202612021722.
+Tests: scratchpad MultiWAN/tests/test_keep.sh (27). Bundle 1.1.0.202612021722.
 
 Result on hardware (Dec 2 2026, 18:15): with 1722, Router-2's cable switch was kept by itself in 1 second after its
 DHCP lease ("mode switch kept by itself: it reaches 192.168.20.1 on its new connection (lan)"). It also showed the
@@ -151,7 +151,7 @@ without spanning tree.
 Caution: spanning tree hellos also go out of the main router's home ports. A managed switch with BPDU guard on its
 port would shut that port. Home switches ignore them.
 
-Tests: t_fw/test_backhaul.sh (24), test_node.sh (45), test_keep.sh (32).
+Tests: MultiWAN/tests/test_backhaul.sh (24), test_node.sh (45), test_keep.sh (32).
 
 1827 on Router-2 (Mode 3, cable): after the update the website could not reach it, while Router-1 still saw it and
 the computers behind it online. Cause: 1827's relay asked the panel at the DHCP address (192.168.20.73), but the
@@ -177,4 +177,4 @@ start (power cycle), or by itself at its next DHCP renewal (hotplug 94-mwlanaddr
   panel did not answer before the update either, nothing is undone. The check runs in the installed fw.sh, so it
   protects updates installed by a router that already has this version, not the update to it.
 
-Tests: t_fw/test_heal.sh (52).
+Tests: MultiWAN/tests/test_heal.sh (52).

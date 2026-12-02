@@ -1,0 +1,9 @@
+{
+  "note": "OpenWrt version the Windows installer puts on each model (the Baytaar software needs 25.x: apk).",
+  "default": "25.12.6",
+  "models": {
+    "linksys_ea8100-v1": "25.12.6",
+    "linksys_ea8100-v2": "25.12.6",
+    "tplink_archer-c6-v3": "25.12.6"
+  }
+}

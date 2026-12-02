@@ -166,6 +166,8 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
 ## 4. Building and publishing today
 
 - **Version:** `1.1.0.YYYYMMDDHHMM`, local time at build. `build_fw.py` stamps it.
+- **Test first:** `bash MultiWAN/tests/run_all.sh` (Git Bash on Windows, or Linux with python). It checks the router
+  scripts with stand-ins for `uci`, `ubus`, `curl` and so on, without a router: 197 checks on Dec 2 2026.
 - **Build:** `python build_fw.py "what changed"` writes `fw/baytaar-fw.tar.gz` and
   `fw/version.json` = `{version, sha256, size, built, notes}`. The file list is `FILES` in `build_fw.py`. A new
   router file must be added there, or it never reaches the routers.
@@ -176,6 +178,14 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
   4. Check the sha256 of the live tarball.
 - **Install on a router:** `fw.sh` downloads `<fw_base>/baytaar-fw.tar.gz?v=<version>`, checks the sha256, unpacks it
   and runs `apply.sh`. Settings are kept. A failed check changes nothing.
+- **Undo by itself (from 1.1.0.202612022200):** before `apply.sh`, the router copies every file the bundle replaces to
+  RAM. Afterwards its panel must answer where the website reaches it (`mw_panel_addr` in `common.sh`) within about a
+  minute, or after one panel restart. If not, or if `apply.sh` stops part way, the old files go back and `/software`
+  says "went back to version X by itself". The check runs in the router's installed `fw.sh`, so it protects updates
+  installed by a router that already runs 2200 or later. Details: `MultiWAN/docs/14-node-mesh-repeater-universal.md`.
+- **Website link repairs itself (from 2200):** when a website call finds nothing listening on the router, `relay.sh`
+  restarts the panel (at most every 10 minutes, shown in the router's events) and asks again. The SSH tunnel
+  (`tunnel.sh`) forwards to the same address and reconnects when the panel moves.
 - **Website Update button:**
   1. Asks the router for `/software/check`; the router reads `<fw_base>/version.json`.
   2. Sends `POST /software/upgrade {version, sha256}`.
@@ -190,6 +200,13 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
   cron in place.
 - The website's router list shows an old software number for some routers. The router's own `/software` is right.
 - One router joined again under a new id and is no longer in its place. Check that it is in the right place.
+
+### Dec 2 2026
+
+- baytaar.com/router/fw still answers 404 (step B), so every router still takes updates from mikaelbhai.com.
+- baytaar.com serves an old `panel.html` / `app.js`. Redeploy both from `webapp/` (rebuilt by `build_web.py`) to get
+  the Mode 3 one-step, WPS and "Link to the main router" screens.
+- Gaming-Room (Munawwar Campus) has been offline since about 19:50 PKT, so it is not updated.
 
 ## 6. Handed over directly, never in GitHub
 
@@ -213,3 +230,5 @@ lookups that were blocked. Details are in `MultiWAN/docs/13-usb-backup.md`, sect
 | Dec 2 2026 | owner | Published on mikaelbhai.com/router/fw: 1.1.0.202612020542 (C2), then 1.1.0.202612020558 (WPS push button; with the Wi-Fi off it turns on 5 GHz). No router updated yet. |
 | Dec 2 2026 | owner | Published 1.1.0.202612021657 (Mode 3 in one step); both AI Lab routers updated. Router-2's switch to Mode 3 by cable rolled back (no DNS on the router in node mode, panel left on its old address, confirm only from a browser). Fixed in 1.1.0.202612021722 (docs/14), published; Router-2 updated and switched to Mode 3 by cable, kept by itself. Website: panel.html / app.js need redeploying for the new Mode 3 and WPS screens. |
 | Dec 2 2026 | owner | Built 1.1.0.202612021827: Mode 3 cable first with the Wi-Fi mesh as automatic backup (spanning tree), the node shows its link, no fixed 192.168.1.x addresses on another router's network. Not yet published. |
+| Dec 2 2026 | owner | Published 1.1.0.202612021827; both AI Lab routers updated. Afterwards the website could not reach Router-2: its relay asked the panel at the DHCP address while the panel, not restarted by the update, still listened on an old alias. Router-2 came back after a power cycle. Fixed in 1.1.0.202612021938 (built, never published). |
+| Dec 2 2026 | owner | Published 1.1.0.202612022200 (sha256 ff11fb30...5268d): includes 1938, the website link repairs itself (panel restart), the SSH tunnel follows the panel's address, and an update that cuts the router off is undone by itself (section 4). MultiWAN, Munawwar-Main, Baytaar-Router-1 and Baytaar-Router-2 run it. Gaming-Room was offline, not updated. Router-2 is in Mode 3 by cable; the switch to cable with the Wi-Fi mesh as backup is still to do. |
