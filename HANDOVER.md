@@ -203,3 +203,4 @@ fw_base() {
 | Dec 1 2026 | owner | C1 (shared settings follow the joined site) in bundle 1.1.0.202612012036, published on mikaelbhai.com/router/fw (sha256 265bde26...). Routers get it with Update. |
 | Dec 1 2026 | owner | Plan changed: the developer makes their own repository (a fork, or a new one with the full history) instead of getting access to this one; this one is archived at cutover. |
 | Dec 1 2026 | owner | Site history: routers hand their site list to the USB drive or the website every 4 hours and delete it; blocked lookups are marked. Bundle 1.1.0.202612012236 built, not published. Website files in step B2 to deploy first. |
+| Dec 2 2026 | owner | Bundle 1.1.0.202612012236 published on mikaelbhai.com/router/fw (sha256 a1a6444f...cd43c). No router updated to it yet. Website files in step B2 still to deploy. |
