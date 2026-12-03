@@ -109,5 +109,9 @@ echo "$VER" > /etc/mwadmin/fw_version
 # In the background, a few seconds late: the website's upgrade call is answered first.
 if [ "$(uci -q get network.lan.proto)" = dhcp ]; then
     ( sleep 5; /etc/init.d/mwadmin restart ) >/dev/null 2>&1 </dev/null &
+else
+    # every other mode: load the new version's rules for the panel and SSH from the private WAN network now. Before,
+    # they changed only at the next WAN event, so an update that opened SSH did nothing (Dec 3 2026, Router-1).
+    [ -x /usr/lib/mwadmin/wanpanel.sh ] && ( sleep 5; sh /usr/lib/mwadmin/wanpanel.sh apply ) >/dev/null 2>&1 </dev/null &
 fi
 echo "set up $VER"

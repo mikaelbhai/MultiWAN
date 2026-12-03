@@ -124,7 +124,8 @@ api_ssh_set() {
     uci set dropbear.@dropbear[0].PasswordAuth="$pw"
     uci set dropbear.@dropbear[0].RootPasswordAuth="$rootpw"
     uci commit dropbear
-    ( sleep 1; /etc/init.d/dropbear restart ) >/dev/null 2>&1 &
+    # the redirect from the private WAN network follows the new port (wanpanel.sh)
+    ( sleep 1; /etc/init.d/dropbear restart; [ -x /usr/lib/mwadmin/wanpanel.sh ] && sh /usr/lib/mwadmin/wanpanel.sh apply ) >/dev/null 2>&1 &
     log "SSH settings changed: port=$port password=$pw root_password=$rootpw"
     json_ok "$(jstr message "SSH settings saved. SSH now listens on port $port.")"
 }

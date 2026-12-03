@@ -2947,7 +2947,7 @@ function loadDevLimits() {
 /* ======================= SSH & keys ======================= */
 views.access = function () {
   api('/ssh').then(function (r) {
-    page('SSH &amp; keys', 'Who can sign in to the router over SSH, and how.',
+    page('SSH & keys', 'Who can sign in to the router over SSH, and how.',
       card('Allowed keys', 'A key lets a computer sign in without a password.',
         (r.keys.length ? '<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Ends with</th><th></th></tr></thead><tbody>' +
           r.keys.map(function (k) {
@@ -2988,7 +2988,7 @@ views.access = function () {
 
 /* ======================= status & logs ======================= */
 views.status = function () {
-  page('Status &amp; logs', 'What the router is doing right now.',
+  page('Status & logs', 'What the router is doing right now.',
     '<div class="grid c3"><div id="st-load"></div><div id="st-mem"></div><div id="st-ct"></div></div>' +
     card('Interfaces', '', '<div id="st-if" class="tbl-wrap"></div>') +
     card('Running programs', 'Stop a program only if you know what it does.', '<input class="nav-search" id="ps-filter" placeholder="Filter…" style="margin-bottom:10px"><div id="st-ps" class="tbl-wrap"></div>') +
@@ -3066,7 +3066,7 @@ views.status = function () {
 views.services = function () {
   Promise.all([api('/services'), api('/cron')]).then(function (r) {
     var sv = r[0].services || [], cr = r[1];
-    page('Services &amp; schedule', 'Programs that start with the router, tasks that run on a timetable, and your own startup commands.',
+    page('Services & schedule', 'Programs that start with the router, tasks that run on a timetable, and your own startup commands.',
       card('Services', 'Switch "Start at boot" off to keep a service from starting with the router.',
         '<input class="nav-search" id="sv-filter" placeholder="Filter…" style="margin-bottom:10px"><div class="tbl-wrap" id="sv-tbl"></div>') +
       card('Scheduled tasks', 'One task per line: minute hour day month weekday command. Example: <code>0 4 * * * reboot</code> restarts every day at 04:00.',
@@ -3161,7 +3161,7 @@ views.packages = function () {
 
 /* ======================= backup & firmware ======================= */
 views.maintenance = function () {
-  page('Backup &amp; firmware', 'Save or restore your settings, restart, reset, or install new firmware.',
+  page('Backup & firmware', 'Save or restore your settings, restart, reset, or install new firmware.',
     card('Backup', 'Contains every setting, including Wi-Fi passwords and keys. Keep it private.',
       '<div class="btn-row"><a class="btn btn-primary" href="' + API + '/system/backup' + (session ? '?session=' + encodeURIComponent(session) : '') + '" download>Download backup</a></div>') +
     card('Restore', 'Choose a backup file made by this router. It restarts afterwards.',

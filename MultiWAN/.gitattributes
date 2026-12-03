@@ -1,0 +1,7 @@
+# Router scripts run under BusyBox sh, which fails on Windows line ends: always LF, also in Windows checkouts.
+package/lib/*.sh   text eol=lf
+package/init.d/*   text eol=lf
+package/hotplug/*  text eol=lf
+package/etc/**     text eol=lf
+tests/*.sh         text eol=lf
+tests/*.py         text eol=lf

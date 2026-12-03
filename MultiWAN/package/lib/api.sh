@@ -291,7 +291,8 @@ port_devices_json() {
         macs=$(hexdump -ve '16/1 "%02x " "\n"' /sys/class/net/br-lan/brforward 2>/dev/null | \
             awk -v want="$hx" '$8 == "00" && $7 == want { printf "%s:%s:%s:%s:%s:%s\n", $1,$2,$3,$4,$5,$6 }' | sort -u)
     else
-        macs=$(ip -4 neigh show dev "$p" 2>/dev/null | awk '$0 !~ /FAILED|INCOMPLETE/ { for (i = 1; i < NF; i++) if ($i == "lladdr") print $(i+1) }' | sort -u)
+        # only neighbours that are there NOW (as mw_active_macs): a STALE entry can be hours old (Dec 2 2026)
+        macs=$(ip -4 neigh show dev "$p" 2>/dev/null | awk '$0 ~ /REACHABLE|DELAY|PROBE|PERMANENT/ { for (i = 1; i < NF; i++) if ($i == "lladdr") print tolower($(i+1)) }' | sort -u)
     fi
     for m in $macs; do
         ip=$(awk -v m="$m" 'tolower($2) == m { print $3; exit }' /tmp/dhcp.leases 2>/dev/null)
@@ -881,21 +882,10 @@ api_devices() {
     local static_ids; static_ids=$(uci show dhcp 2>/dev/null | sed -n "s/^dhcp\.\([a-z0-9_]*\)=host$/\1/p")
     NLBW_RAW=$(nlbw_snapshot)
 
-    # Every MAC seen live right now, from either source — this is what
-    # "online" means below, independent of whether a device also happens to
-    # have a reservation.
-    LIVE_MACS=" "
-    local _e _mac _ip _n _i
-    while read -r _e _mac _ip _n _i; do
-        [ -n "$_mac" ] && LIVE_MACS="$LIVE_MACS$(printf '%s' "$_mac" | tr 'A-Z' 'a-z') "
-    done < /tmp/dhcp.leases 2>/dev/null
-    local _flags _dev
-    while read -r _ip _hw _flags _mac _mask _dev; do
-        [ "$_dev" = "br-lan" ] || continue
-        case "$_flags" in 0x0|"") continue ;; esac
-        case "$_mac" in ''|00:00:00:00:00:00) continue ;; esac
-        LIVE_MACS="$LIVE_MACS$(printf '%s' "$_mac" | tr 'A-Z' 'a-z') "
-    done < /proc/net/arp
+    # Online = really on the network now (mw_active_macs in common.sh: a live neighbour entry, traffic through the
+    # bridge in the last 5 minutes, or on this router's Wi-Fi). It used to be "has an address lease or any ARP entry",
+    # and leases last 12 hours: every device that had been here that day showed online (Dec 2 2026).
+    LIVE_MACS=" $(mw_active_macs | tr '\n' ' ')"
 
     NOW=$(date +%s)
     PREV_FILE="$MW_RUN/devrates.prev"
@@ -920,6 +910,7 @@ api_devices() {
         [ "$_dev" = "br-lan" ] || continue
         case "$_flags" in 0x0|"") continue ;; esac
         case "$_mac" in ''|00:00:00:00:00:00) continue ;; esac
+        case "$LIVE_MACS" in *" $(printf '%s' "$_mac" | tr 'A-Z' 'a-z') "*) ;; *) continue ;; esac
         devices_emit "unnamed" "$_mac" "$_ip"
     done < /proc/net/arp
 
@@ -1000,18 +991,9 @@ node_ip_for_mac() {
 api_nodes_get() {
     NLBW_RAW=$(nlbw_snapshot)
 
-    LIVE_MACS=" "
-    local _e _mac _ip _n _i
-    while read -r _e _mac _ip _n _i; do
-        [ -n "$_mac" ] && LIVE_MACS="$LIVE_MACS$(printf '%s' "$_mac" | tr 'A-Z' 'a-z') "
-    done < /tmp/dhcp.leases 2>/dev/null
-    local _flags _dev
-    while read -r _ip _hw _flags _mac _mask _dev; do
-        [ "$_dev" = "br-lan" ] || continue
-        case "$_flags" in 0x0|"") continue ;; esac
-        case "$_mac" in ''|00:00:00:00:00:00) continue ;; esac
-        LIVE_MACS="$LIVE_MACS$(printf '%s' "$_mac" | tr 'A-Z' 'a-z') "
-    done < /proc/net/arp
+    # online = really on the network now, the same check as /devices (mw_active_macs in common.sh). It used to be
+    # "has an address lease or any ARP entry": a switched-off access point showed online for up to 12 hours.
+    LIVE_MACS=" $(mw_active_macs | tr '\n' ' ')"
 
     # Own prev-sample file, separate from devices_emit's — /devices and
     # /nodes can legitimately be polled in the same few seconds from two open

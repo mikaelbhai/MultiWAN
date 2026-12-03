@@ -18,6 +18,10 @@
 # Access point and node modes have no WAN: the panel is on the LAN address, which already IS an address on the
 # upstream network, so there is nothing to do and the table is removed.
 #
+# SSH too, the same way and for the same people: port 22 (or dropbear's own port) on the private WAN address is
+# redirected to the LAN address. Logins still need the key or the password. Turn off on its own with:
+# uci set mwadmin.@main[0].wan_ssh=0 (then wanpanel.sh apply).
+#
 # Kept current by /etc/hotplug.d/iface/96-mwwanpanel (every ifup / ifdown / ifupdate: DHCP may change the address)
 # and by the panel's start. Turn off with: uci set mwadmin.@main[0].wan_panel=0 (then wanpanel.sh apply).
 #
@@ -64,14 +68,23 @@ private_wans() {
     done
 }
 
+# dropbear's port, or nothing when SSH from the private WAN network is turned off
+ssh_port() {
+    [ "$(uci -q get mwadmin.@main[0].wan_ssh)" = "0" ] && return 0
+    local p; p=$(uci -q get dropbear.@dropbear[0].Port); [ -n "$p" ] || p=22
+    echo "$p"
+}
+
 rules() {
-    local lan port n dev addr net
+    local lan port ssh n dev addr net
     [ "$(uci -q get mwadmin.@main[0].wan_panel)" = "0" ] && return 0
     lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
     [ -n "$lan" ] || return 0                       # access point / node: the panel already is on the upstream network
     port=$(uci -q get mwadmin.@main[0].port); [ -n "$port" ] || port=8080
+    ssh=$(ssh_port)
     private_wans | while read -r n dev addr net; do
         echo "iifname \"$dev\" ip saddr $net ip daddr $addr tcp dport { 80, $port } dnat to $lan comment \"panel from $n ($net)\""
+        [ -n "$ssh" ] && echo "iifname \"$dev\" ip saddr $net ip daddr $addr tcp dport $ssh dnat to $lan comment \"ssh from $n ($net)\""
     done
 }
 
@@ -93,12 +106,13 @@ set_include() {     # $1 = rule text, or "" to remove
 clear_table() { nft delete table ip $T 2>/dev/null; rm -f "$STATE"; set_include ""; }
 
 apply() {
-    local r f lan port
+    local r f lan port ssh
     r=$(rules)
     if [ -z "$r" ]; then clear_table; return 0; fi
     lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
     port=$(uci -q get mwadmin.@main[0].port); [ -n "$port" ] || port=8080
-    set_include "ct status dnat ip daddr $lan tcp dport { 80, $port } counter accept comment \"!mwadmin: panel from the private WAN network\""
+    ssh=$(ssh_port)
+    set_include "ct status dnat ip daddr $lan tcp dport { 80, $port${ssh:+, $ssh} } counter accept comment \"!mwadmin: panel from the private WAN network\""
     f=/tmp/mwadmin/wanpanel.nft
     mkdir -p /tmp/mwadmin
     {
@@ -123,6 +137,7 @@ apply() {
 status() {
     if nft list table ip $T >/dev/null 2>&1 && [ -s "$STATE" ]; then
         while read -r n addr net; do echo "open: http://$addr/ (from $net, via $n)"; done < "$STATE"
+        [ -n "$(ssh_port)" ] && echo "ssh: open on the same address(es), port $(ssh_port)"
     else
         echo "closed: no WAN has a private address (or it is turned off, or this is an access point / node)"
     fi

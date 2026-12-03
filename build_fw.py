@@ -133,7 +133,22 @@ def add(tar, name, data, mode=0o644):
     tar.addfile(ti, io.BytesIO(data))
 
 
+def run_tests():
+    """Every router-software test, bugs we fixed before included (tests/test_regress.sh, tests/lint.py).
+    No build when one fails: a new version must never bring an old bug back."""
+    import shutil, subprocess
+    git_bash = os.path.join(os.environ.get('ProgramFiles', 'C:/Program Files'), 'Git', 'bin', 'bash.exe')   # not WSL's bash.exe
+    bash = git_bash if os.path.exists(git_bash) else shutil.which('bash')
+    assert bash, 'bash not found: the tests must run before a build'
+    r = subprocess.run([bash, os.path.join(ROOT, 'MultiWAN', 'tests', 'run_all.sh')], capture_output=True, text=True)
+    print(r.stdout.strip())
+    if r.returncode != 0:
+        print(r.stderr.strip())
+        sys.exit('tests failed: not building (fix the failure; never skip it)')
+
+
 def main():
+    run_tests()
     notes = sys.argv[1] if len(sys.argv) > 1 else ''
     base = open(os.path.join(ROOT, 'MultiWAN', 'VERSION')).read().strip()
     version = base + '.' + time.strftime('%Y%m%d%H%M')

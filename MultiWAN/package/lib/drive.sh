@@ -189,6 +189,7 @@ dr_ips() {
         uci -q get "dhcp.$s.ip"
     done
     awk -v m="$mac" 'tolower($2) == m { print $3 }' /tmp/dhcp.leases 2>/dev/null
+    # every address the device may use (a STALE one included): this is an address lookup, not who is online (lint: neigh-addr)
     ip neigh show 2>/dev/null | awk -v m="$mac" 'index(tolower($0), m) && $0 !~ /FAILED|INCOMPLETE/ && $1 !~ /^fe80/ { print $1 }'
 }
 
