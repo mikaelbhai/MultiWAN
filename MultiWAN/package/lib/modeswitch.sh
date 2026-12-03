@@ -363,6 +363,14 @@ _rollback_timer() {
 
     log "NO CONFIRMATION AFTER ${ROLLBACK_SECONDS}s — rolling back to '$restore_to'"
     profile_restore "$restore_to"
+    # mwadmin is not part of a profile: its note of the node's link (cable / mesh / repeater) must follow the Wi-Fi
+    # that came back, or the router says "mesh" with no mesh (Dec 3 2026, Router-2)
+    if [ "$restore_to" = node ]; then
+        if [ -n "$(uci -q get wireless.mwmesh)" ]; then u=mesh; elif [ -n "$(uci -q get wireless.mwsta)" ]; then u=repeater; else u=cable; fi
+        uci set mwadmin.node='node'; uci set mwadmin.node.uplink="$u"; uci commit mwadmin
+    fi
+    # an event that lasts (the system log is gone after the restart below)
+    sh /usr/lib/mwadmin/events.sh add sys warn "The new settings did not come online within ${ROLLBACK_SECONDS} s, so this router went back to its previous settings ($restore_to) and restarted" >/dev/null 2>&1
     # Only AP/Router are real modes. Other checkpoint names (e.g. "lan-rollback",
     # used for a plain LAN IP/netmask revert) restore config files without
     # representing a mode of their own, so MODE_FILE is left untouched.

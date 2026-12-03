@@ -221,6 +221,51 @@ newnode
 run node_probe cable
 check "cable, nothing: failed with advice" '[[ "$(res)" == *"Nothing found on the cable"* ]]'
 
+# ================= 5 GHz channels and countries (Dec 3 2026) =================
+# Router-1 (country US) ran its mesh on channel 36; Router-2 (country PK) may not use 36-48, so its mesh never started,
+# and the backup was silently missing. Now: the node says which channels it may use, the main router picks one both
+# may use, and a node never sets up a mesh on a channel it cannot use.
+cat > "$W/bin/iw" <<'EOF'
+#!/bin/bash
+[ "$1" = list ] && [ -f "$W/iwlist" ] && cat "$W/iwlist"
+exit 0
+EOF
+chmod +x "$W/bin/iw"
+pk_iw() { printf '%s\n' "		Frequencies:" "			* 2437.0 MHz [6] (30.0 dBm)" "			* 5180.0 MHz [36] (disabled)" "			* 5200.0 MHz [40] (disabled)" \
+    "			* 5260.0 MHz [52] (20.0 dBm) (radar detection)" "			* 5745.0 MHz [149] (29.0 dBm)" "			* 5765.0 MHz [153] (29.0 dBm)" "			* 5785.0 MHz [157] (29.0 dBm)" > "$W/iwlist"; }
+us_iw() { printf '%s\n' "			* 5180.0 MHz [36] (23.0 dBm)" "			* 5200.0 MHz [40] (23.0 dBm)" "			* 5260.0 MHz [52] (24.0 dBm) (radar detection)" "			* 5745.0 MHz [149] (29.0 dBm)" "			* 5785.0 MHz [157] (29.0 dBm)" > "$W/iwlist"; }
+pk_iw; run node_chans5
+check "channels: only the allowed 5 GHz ones, no radar channels" '[ "$OUT" = "149 153 157 " ]'
+run node_chan_ok 36
+check "channels: 36 refused on a router set to Pakistan" '[ $? -ne 0 ] || ! ( cd "$W" && . "$W/node.sh" && node_chan_ok 36 )'
+newnode; pk_iw
+echo '{"up": true, "l3_device": "wan", "route": [{"target": "0.0.0.0", "mask": 0, "nexthop": "192.168.20.1"}]}' > "$W/ifaces/wan.json"
+web "192.168.20.1/cgi-bin/mwadmin/mesh/hello" '{"ok":true,"baytaar":true,"name":"Roof","mesh_ready":true}'
+web "192.168.20.1/cgi-bin/mwadmin/mesh/join" '{"ok":true,"name":"Roof","ssid":"Home WiFi","key":"pass1234","mesh_id":"m9","mesh_key":"meshpass99","channel":"36"}'
+run node_probe cable
+check "cable, main mesh on a channel not allowed here: cable only, says why and what to do" '[[ "$(res)" == *"No Wi-Fi mesh backup"* && "$(res)" == *"channel 36"* && "$(res)" == *"149 153 157"* ]] && envf | grep -q "^NODE_UPLINK=.cable.$"'
+check "the node tells the main router which channels it may use" 'grep -q "mesh/join {\"via\":\"cable\",\"name\":\"Router-2\",\"chans\":\"149 153 157 \"}" "$W/actions"'
+web "192.168.20.1/cgi-bin/mwadmin/mesh/join" '{"ok":true,"name":"Roof","ssid":"Home WiFi","key":"pass1234","mesh_id":"m9","mesh_key":"meshpass99","channel":"149"}'
+run node_probe cable
+check "cable, main mesh on an allowed channel: mesh backup as before" '[[ "$(res)" == *"Wi-Fi mesh by itself if the cable stops working"* ]] && envf | grep -q "^NODE_UPLINK=.mesh.$"'
+newnode; pk_iw; probe_ans; req "Home WiFi" "pass1234" 5g
+web "192.168.20.1/cgi-bin/mwadmin/mesh/hello" '{"ok":true,"baytaar":true,"name":"Roof","mesh_ready":true}'
+web "192.168.20.1/cgi-bin/mwadmin/mesh/join" '{"ok":true,"name":"Roof","ssid":"Home WiFi","key":"pass1234","mesh_id":"m1","mesh_key":"meshpass99","channel":"36"}'
+run node_probe wifi
+check "Wi-Fi only, main mesh on a channel not allowed here: refused with what to do, nothing saved" '[[ "$(res)" == *"\"state\":\"failed\""* && "$(res)" == *"does not allow"* ]] && [ -z "$(envf)" ] && ! grep -q "^wireless.mwprobe" "$W/uci.txt"'
+newnode; pk_iw
+run node_mesh_iface m1 meshpass99 36
+check "a mesh on a channel not allowed here is never set up" '! grep -q "^wireless.mwmesh=" "$W/uci.txt"'
+run node_mesh_iface m1 meshpass99 149
+check "a mesh on an allowed channel is set up" 'grep -q "^wireless.mwmesh=" "$W/uci.txt" && grep -q "^wireless.radio1.channel=149" "$W/uci.txt"'
+base_uci; us_iw; : > "$W/actions"
+OUT=$( cd "$W" && ( . "$W/node.sh"; BODY_name=Router-2; BODY_chans="149 153 157 "; node_join cable 192.168.20.73 ) 2>&1 )
+check "main router (US) turning the mesh on for a Pakistan node picks a channel both allow (149)" '[[ $OUT == *"\"channel\":\"149\""* ]] && grep -q "^mwadmin.mesh.channel=149" "$W/uci.txt"'
+base_uci; us_iw
+OUT=$( cd "$W" && ( . "$W/node.sh"; BODY_name=Box; BODY_chans=""; node_join cable 192.168.20.74 ) 2>&1 )
+check "main router: a node that does not say keeps the usual channel" '[[ $OUT == *"\"channel\":\"36\""* || $OUT == *"\"channel\":\"auto\""* || $OUT == *"\"channel\":\""* ]]'
+rm -f "$W/iwlist"
+
 # ================= the switch request (api_mode_node) =================
 newnode; probe_ans; req "Home WiFi" "pass1234" 5g
 web "192.168.20.1/cgi-bin/mwadmin/mesh/hello" '{"ok":true,"baytaar":true,"name":"Roof","mesh_ready":true}'

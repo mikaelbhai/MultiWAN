@@ -154,6 +154,13 @@ check "wan ssh: nothing in access point / node mode (no LAN address)" "$(bash "$
 # closed on Router-1 after the update. Every update (setup.sh) loads them, in every mode.
 check "update loads the private-WAN rules (wanpanel apply or mwadmin restart, in every mode)"       "$(awk '/^if \[ "\$\(uci -q get network.lan.proto\)" = dhcp \]/ { on = 1 } on' "$LIB/setup.sh" | grep -c 'init.d/mwadmin restart\|wanpanel.sh apply')" 2
 
+# Dec 3 2026: a mode change that did not come online was undone, but the router still said "mesh" (mwadmin is not in
+# the saved settings) and nothing told anyone (the log is gone after the restart). The rollback fixes the note and
+# writes an event that lasts.
+rb=$(sed -n '/^_rollback_timer() {/,/^}/p' "$LIB/modeswitch.sh")
+check "rollback: the node's link note follows the Wi-Fi that came back" "$(printf '%s' "$rb" | grep -c 'mwadmin.node.uplink=')" 1
+check "rollback: leaves an event that lasts" "$(printf '%s' "$rb" | grep -c 'events.sh add sys warn')" 1
+
 # ============================================================================================================
 # Website (when this checkout has it): Dec 3 2026, a slow router jammed the whole website. The dashboard shares a
 # waiting request instead of sending it again, and the relay takes at most 3 calls at a time per router.

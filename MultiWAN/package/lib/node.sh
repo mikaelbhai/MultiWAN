@@ -28,6 +28,28 @@ node_radio_of_band() {     # 2g | 5g -> radio section name (wifi-device)
     return 1
 }
 
+# 5 GHz channels this router's country setting lets it use, without radar checks: "36 40 44 48 149 ..." (empty when
+# iw cannot tell: then nothing is refused). Every member of a mesh must use the same channel, and countries differ:
+# Pakistan allows 149-165 but not 36-48, so a mesh on 36 could never start on a router set to Pakistan (Dec 3 2026).
+node_chans5() {
+    iw list 2>/dev/null | awk '/MHz \[[0-9]+\]/ && $0 !~ /disabled|no IR|radar/ { f = $2 + 0; if (f >= 5000 && f < 5900) { c = $4; gsub(/[^0-9]/, "", c); print c } }' | sort -un | tr '\n' ' '
+}
+node_chan_ok() {           # <channel> [allowed list, default this router's]: 0 when the channel may be used
+    local l="${2-$(node_chans5)}"
+    [ -n "$l" ] || return 0
+    case " $l " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+node_pick_chan() {         # <preferred> [the other router's allowed list]: a 5 GHz channel both may use
+    local c mine; mine=$(node_chans5)
+    for c in "$1" 36 149 44 157 40 153 48 161; do
+        case "$c" in ''|*[!0-9]*) continue ;; esac
+        node_chan_ok "$c" "$mine" && node_chan_ok "$c" "$2" && { echo "$c"; return 0; }
+    done
+    echo "${1:-36}"; return 1
+}
+node_country() { uci -q get wireless.$(node_radio_of_band 5g).country 2>/dev/null; }
+
 node_ap_ifaces() { uci -q show wireless | sed -n "s/^wireless\.\([a-z0-9_]*\)\.mode='ap'$/\1/p" | grep -v guest; }
 
 # Every access point: this Wi-Fi name and password, fast roaming on (same mobility domain on every router with this name)
@@ -71,8 +93,9 @@ node_pkg() {               # <what: mesh|relay>  -> 0 when present or installed
 }
 
 # ---- the 802.11s link ------------------------------------------------------------------------------------------------------
-node_mesh_iface() {        # <mesh id> <mesh password> <5 GHz channel>
+node_mesh_iface() {        # <mesh id> <mesh password> <5 GHz channel>: 1 = no 5 GHz radio, 2 = channel not allowed here
     local r; r=$(node_radio_of_band 5g) || return 1
+    node_chan_ok "${3:-36}" || { log "mesh: channel ${3:-36} is not allowed by this router's country setting ($(node_country)); allowed: $(node_chans5)"; return 2; }
     uci set wireless.$r.channel="${3:-36}"           # every member of a mesh must be on the same channel
     uci set wireless.$r.disabled='0'
     uci set wireless.mwmesh='wifi-iface'
@@ -95,7 +118,12 @@ node_mesh_root() {         # <on 1|0> <mesh id> <mesh password> <channel>
         node_pkg mesh || { json_error "Could not install the Wi-Fi mesh software (wpad-mesh-mbedtls). Is the router online?"; return 1; }
         # fast roaming on this router's own Wi-Fi (its name, password and on/off stay as they are)
         node_roaming_on
-        node_mesh_iface "$2" "$3" "$4" || { json_error "This router has no 5 GHz radio for the mesh."; return 1; }
+        node_mesh_iface "$2" "$3" "$4"
+        case $? in
+            0) ;;
+            2) json_error "This router's country setting ($(node_country)) does not allow 5 GHz channel ${4:-36}. Choose one of: $(node_chans5)"; return 1 ;;
+            *) json_error "This router has no 5 GHz radio for the mesh."; return 1 ;;
+        esac
         uci set mwadmin.mesh='mesh'; uci set mwadmin.mesh.enabled='1'; uci set mwadmin.mesh.id="$2"; uci set mwadmin.mesh.channel="${4:-36}"
         # a node may be linked by cable too: spanning tree, with this router as the root (see node_stp)
         [ "$(cat /etc/mwadmin/mode 2>/dev/null)" = node ] || node_stp 1 $NODE_STP_ROOT
@@ -343,6 +371,7 @@ node_join() {              # <via wifi|cable> <from address>
             [ ${#mkey} -ge 8 ] || mkey=$(node_rand 16)
             case "$ch" in ''|*[!0-9]*) ch=$(uci -q get wireless.$r.channel) ;; esac
             case "$ch" in ''|*[!0-9]*) ch=36 ;; esac
+            ch=$(node_pick_chan "$ch" "$(bodyval chans)")
             uci set mwadmin.mesh='mesh'; uci set mwadmin.mesh.id="$id"; uci set mwadmin.mesh.key="$mkey"; uci set mwadmin.mesh.channel="$ch"
             uci commit mwadmin
             mkdir -p "$MW_RUN/locks"
@@ -504,7 +533,12 @@ node_probe() {             # <wifi|cable>; Wi-Fi details in $NODE_PROBE_DIR/req.
         node_pstate checking "Connected to $PR_SSID. Checking whether it is a Baytaar router…"
         node_ask "$dev" "$gw"
         if [ "$PB_KIND" = "baytaar" ]; then
-            j=$(curl -s -m 20 --interface "$dev" -H 'Content-Type: application/json' -d "{\"via\":\"wifi\",\"name\":\"$(uci -q get system.@system[0].hostname | tr -d '"\\')\"}" "http://$gw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
+            j=$(curl -s -m 20 --interface "$dev" -H 'Content-Type: application/json' -d "{\"via\":\"wifi\",\"name\":\"$(uci -q get system.@system[0].hostname | tr -d '"\\')\",\"chans\":\"$(node_chans5)\"}" "http://$gw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
+            if [ "$(node_jv "$j" ok)" = "true" ] && [ -n "$(node_jv "$j" mesh_id)" ] && ! node_chan_ok "$(node_jv "$j" channel)"; then
+                node_probe_cleanup
+                node_pstate failed "$PB_NAME runs its Wi-Fi mesh on 5 GHz channel $(node_jv "$j" channel), which this router's country setting ($(node_country)) does not allow. On $PB_NAME, move Mesh for nodes to one of these channels: $(node_chans5). Or set both routers to the same country." baytaar "$PB_NAME"
+                return 1
+            fi
             if [ "$(node_jv "$j" ok)" = "true" ] && [ -n "$(node_jv "$j" mesh_id)" ]; then
                 node_pstate checking "$PB_NAME is a Baytaar router. Waiting for its mesh…"
                 i=0
@@ -556,9 +590,13 @@ node_probe() {             # <wifi|cable>; Wi-Fi details in $NODE_PROBE_DIR/req.
     case "$kind" in
         refused) node_pstate failed "The cable goes to a Baytaar router, but not to its home network (its internet port or guest network?). Plug it into one of its home (LAN) ports and press Check cable again." refused; return 1 ;;
         none)    node_pstate failed "Nothing found on the cable. Plug the cable from the other router into this router's internet (WAN) port, wait a few seconds and press Check cable again."; return 1 ;;
-        baytaar) j=$(curl -s -m 20 --interface "$gdev" -H 'Content-Type: application/json' -d "{\"via\":\"cable\",\"name\":\"$(uci -q get system.@system[0].hostname | tr -d '"\\')\"}" "http://$ggw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
+        baytaar) j=$(curl -s -m 20 --interface "$gdev" -H 'Content-Type: application/json' -d "{\"via\":\"cable\",\"name\":\"$(uci -q get system.@system[0].hostname | tr -d '"\\')\",\"chans\":\"$(node_chans5)\"}" "http://$ggw/cgi-bin/mwadmin/mesh/join" 2>/dev/null)
                  if [ "$(node_jv "$j" ok)" != "true" ]; then node_pstate failed "$name is a Baytaar router, but it did not answer: $(node_jv "$j" error)" baytaar "$name"; return 1; fi
-                 if [ -n "$(node_jv "$j" mesh_id)" ] && node_radio_of_band 5g >/dev/null; then
+                 if [ -n "$(node_jv "$j" mesh_id)" ] && node_radio_of_band 5g >/dev/null && ! node_chan_ok "$(node_jv "$j" channel)"; then
+                     # a mesh this router cannot join (its country does not allow that channel): the cable only, and say so
+                     node_env NODE_UPLINK cable NODE_SSID "$(node_jv "$j" ssid)" NODE_KEY "$(node_jv "$j" key)"
+                     node_pstate done "Connected by cable to $name, a Baytaar router, with the same Wi-Fi and fast roaming. No Wi-Fi mesh backup: $name runs its mesh on 5 GHz channel $(node_jv "$j" channel), which this router's country setting ($(node_country)) does not allow. To get the backup, move Mesh for nodes on $name to one of: $(node_chans5), then check the cable again." baytaar "$name" "$(node_jv "$j" ssid)"
+                 elif [ -n "$(node_jv "$j" mesh_id)" ] && node_radio_of_band 5g >/dev/null; then
                      # the cable first, the Wi-Fi mesh as backup (spanning tree picks; see node_stp)
                      node_env NODE_UPLINK mesh NODE_SSID "$(node_jv "$j" ssid)" NODE_KEY "$(node_jv "$j" key)" \
                          NODE_MESH_ID "$(node_jv "$j" mesh_id)" NODE_MESH_KEY "$(node_jv "$j" mesh_key)" NODE_CHANNEL "$(node_jv "$j" channel)"
