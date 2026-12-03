@@ -994,10 +994,31 @@ var ICON = {
 };
 function ic(name, cls) { return '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + ICON[name] + '</svg>'; }
 
+// A GET that is still waiting is shared, never sent again: the page refreshes every 10 s, and a slow router (the relay
+// can take half a minute) used to get the same 7 requests again and again until they jammed everything else on the
+// website (Dec 3 2026). Every request also gives up after 45 s, so a stuck one cannot hold a slot for ever.
+var inflight = {};
 function call(url, method, body) {
-  var cfg = { method: method || 'GET', credentials: 'same-origin', headers: {} };
+  var m = method || 'GET';
+  if (m === 'GET' && inflight[url]) return inflight[url];
+  var p = callNow(url, m, body);
+  if (m === 'GET') {
+    inflight[url] = p;
+    var done = function () { if (inflight[url] === p) delete inflight[url]; };
+    p.then(done, done);
+  }
+  return p;
+}
+function callNow(url, method, body) {
+  var cfg = { method: method, credentials: 'same-origin', headers: {} };
   if (cfg.method === 'POST') { cfg.headers['Content-Type'] = 'application/json'; cfg.body = JSON.stringify(body || {}); }
-  return fetch(url, cfg).then(function (r) {
+  var ctl = window.AbortController ? new AbortController() : null, tm = null;
+  if (ctl) { cfg.signal = ctl.signal; tm = setTimeout(function () { ctl.abort(); }, 45000); }
+  return fetch(url, cfg).catch(function (e) {
+    clearTimeout(tm);
+    throw new Error(e && e.name === 'AbortError' ? 'The router took too long to answer.' : 'Could not reach the website.');
+  }).then(function (r) {
+    clearTimeout(tm);
     return r.json().catch(function () { return { ok: false, error: 'Unexpected reply from the server.' }; })
       .then(function (j) {
         if (r.status === 401 && url.indexOf('/login') === -1) { showAuth(); throw new Error('Signed out'); }

@@ -155,6 +155,18 @@ check "wan ssh: nothing in access point / node mode (no LAN address)" "$(bash "$
 check "update loads the private-WAN rules (wanpanel apply or mwadmin restart, in every mode)"       "$(awk '/^if \[ "\$\(uci -q get network.lan.proto\)" = dhcp \]/ { on = 1 } on' "$LIB/setup.sh" | grep -c 'init.d/mwadmin restart\|wanpanel.sh apply')" 2
 
 # ============================================================================================================
+# Website (when this checkout has it): Dec 3 2026, a slow router jammed the whole website. The dashboard shares a
+# waiting request instead of sending it again, and the relay takes at most 3 calls at a time per router.
+# ============================================================================================================
+WEB=$(cd "$PKG/../.." 2>/dev/null && pwd)/webapp
+if [ -f "$WEB/index.html" ] && command -v node >/dev/null 2>&1; then
+    while IFS= read -r line; do
+        case "$line" in PASS*) ok "${line#PASS }" ;; FAIL*) bad "${line#FAIL }" ;; esac
+    done < <(node "$T/web_call_test.js" "$WEB/index.html" 2>&1 || echo "FAIL website: web_call_test.js did not run")
+    check "website relay: at most 3 calls at a time per router" "$(grep -c "bt-relay-' . \$routerId" "$WEB/api.php")" 1
+fi
+
+# ============================================================================================================
 # Code-wide checks: the same KIND of bug must not appear anywhere else (lint.py prints one line per finding)
 # ============================================================================================================
 while IFS= read -r line; do

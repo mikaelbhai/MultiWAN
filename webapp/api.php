@@ -51,7 +51,22 @@ if ($route !== '/capabilities') {
     if ($refuse) json_out(200, $refuse);
 }
 
-$res = router_call($router, $route, $method, $query, $body);
+// At most 3 calls at a time to one router. A slow router (its link can take half a minute per answer) used to collect
+// dozens of waiting calls from an open dashboard, each holding one of the website's few PHP workers, until the
+// website stopped answering for every router (Dec 3 2026). A 4th call gets "busy" at once; the dashboard asks again.
+$slot = null;
+for ($k = 0; $k < 3 && !$slot; $k++) {
+    $fh = @fopen(sys_get_temp_dir() . '/bt-relay-' . $routerId . '-' . $k . '.lock', 'c');
+    if ($fh && flock($fh, LOCK_EX | LOCK_NB)) $slot = $fh; elseif ($fh) fclose($fh);
+}
+if (!$slot && $method === 'GET') {
+    header('Retry-After: 5');
+    fail(503, 'This router is busy answering earlier requests. Trying again shortly.');
+}
+// Reading a page gives up after 40 s (the dashboard asks again every 10 s); changes and backups may take longer.
+$timeout = ($method === 'GET' && $route !== '/backup') ? 40 : 130;
+$res = router_call($router, $route, $method, $query, $body, $timeout);
+if ($slot) { flock($slot, LOCK_UN); fclose($slot); }
 if ($res === null) {
     fail(502, 'The router is offline, or its tunnel to this server is not connected.');
 }
