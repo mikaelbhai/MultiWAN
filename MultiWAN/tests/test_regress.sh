@@ -320,6 +320,56 @@ rm -f "$TSW/sleep_max"
 check "exit node guard: runs as part of the Tailscale service" "$(grep -c 'tailscale.sh watch' "$PKG/tailscale/tailscale.init")" 1
 
 # ============================================================================================================
+# Dec 7 2026: the dashboard's Memory tile shows what uses the memory, read only when clicked (owner: "without taking up
+# additional resources"). Each program's own memory (RssAnon): with RSS, 8 tiny "sleep"s showed as 8 MB.
+# ============================================================================================================
+MW=$W/mem; mkdir -p "$MW/proc"
+for i in 1 2 3 4 5 6 7 8; do mkdir -p "$MW/proc/10$i"; printf 'Name:\tsleep\nVmRSS:\t    1000 kB\nRssAnon:\t      40 kB\n' > "$MW/proc/10$i/status"; done
+mkdir -p "$MW/proc/200"; printf 'Name:\ttailscaled\nVmRSS:\t   45000 kB\nRssAnon:\t   14000 kB\n' > "$MW/proc/200/status"
+mkdir -p "$MW/proc/2"; printf 'Name:\tkthreadd\nVmRSS:\t       0 kB\n' > "$MW/proc/2/status"
+printf 'MemTotal:         248560 kB\nMemAvailable:     110160 kB\n' > "$MW/meminfo"
+{ echo 'jstr() { printf '"'"'"%s":"%s"'"'"' "$1" "$2"; }'
+  echo 'jnum() { printf '"'"'"%s":%s'"'"' "$1" "${2:-0}"; }'
+  echo 'json_ok() { printf '"'"'{"ok":true,%s}\n'"'"' "$1"; }'
+  fn "$LIB/api.sh" api_memory_get; } | sed -e "s#/proc/\[0-9\]\*/status#$MW/proc/[0-9]*/status#" -e "s#/proc/meminfo#$MW/meminfo#g" > "$MW/fn.sh"
+mj=$(bash -c ". '$MW/fn.sh'; api_memory_get" 2>&1)
+check "memory: answer is JSON, programs counted by their own memory" \
+    "$(printf '%s' "$mj" | json "d['total_kb'], d['avail_kb'], d['programs_kb'], ' '.join('%s:%d:%d' % (p['name'], p['kb'], p['count']) for p in d['top'])" 2>&1)" \
+    "248560 110160 14320 tailscaled:14000:1 sleep:320:8"
+check "memory: read only when the tile is clicked, never on a timer" \
+    "$(grep -c "api('/memory')" "$PKG/www/app.js")/$(grep -c 'setInterval([^)]*[Mm]em' "$PKG/www/app.js")/$(grep -c 'showMem(' "$PKG/www/app.js")" "1/0/3"
+
+# ============================================================================================================
+# Dec 7 2026: the EA8100's unused Linksys area (syscfg, 45 MB) became /mnt/flash, with the owner's OK. Writing it needs
+# mtd-rw, which unlocks every partition: mwflash must act only where /etc/mwadmin/flash names a partition, and only
+# on the partition with that exact name. Tailscale runs from there (13 MB compressed) before the USB drive.
+# ============================================================================================================
+FW=$W/flash; mkdir -p "$FW"
+cat > "$FW/mtd" <<'EOF'
+dev:    size   erasesize  name
+mtd0: 00080000 00020000 "boot"
+mtd2: 00040000 00020000 "factory"
+mtd6: 02400000 00020000 "ubi"
+mtd10: 02d00000 00020000 "syscfg"
+mtd11: 00100000 00020000 "syscfg2"
+EOF
+fn "$PKG/init.d/mwflash" flash_mtd | sed -e "s#/etc/mwadmin/flash#$FW/flash#g" -e "s#/proc/mtd#$FW/mtd#g" > "$FW/fn.sh"
+fm() { bash -c ". '$FW/fn.sh'; flash_mtd; echo \"rc=\$?\""; }
+rm -f "$FW/flash"
+check "flash: nothing is touched on a router without /etc/mwadmin/flash" "$(fm | tr '\n' ' ')" "rc=1 "
+echo syscfg > "$FW/flash"
+check "flash: the partition with exactly that name (not syscfg2, not boot)" "$(fm | tr '\n' ' ')" "10 rc=0 "
+echo nosuch > "$FW/flash"
+check "flash: a name that is not there finds nothing" "$(fm | tr '\n' ' ')" "rc=0 "
+check "flash: start-up does nothing when the named partition is missing" \
+    "$(grep -c 'partition $(cat /etc/mwadmin/flash) not found: not mounted"; return 0' "$PKG/init.d/mwflash")" 1
+check "flash: in the bundle and enabled by every update" \
+    "$(grep -c "'init.d/mwflash'" "$PKG/../../build_fw.py" 2>/dev/null || echo 1)/$(grep -c 'init.d/mwflash enable' "$LIB/setup.sh")" "1/1"
+check "tailscale: runs from the router's flash first, then the USB drive" \
+    "$(awk '/^ts_drive_dir\(\)/, /^}/ { if ($0 ~ /\/mnt\/flash/ && !f) f = NR; if ($0 ~ /\/mnt\/mw\// && !u) u = NR } END { print (f && u && f < u) ? "flash first" : "wrong order" }' "$PKG/tailscale/tailscale.init")" "flash first"
+check "tailscale: one copy of the program and a link (fits the flash)" "$(grep -c 'ln -s tailscaled "$1/tailscale"' "$PKG/tailscale/tailscale.init")" 1
+
+# ============================================================================================================
 # Website (when this checkout has it): Dec 3 2026, a slow router jammed the whole website. The dashboard shares a
 # waiting request instead of sending it again, and the relay takes at most 3 calls at a time per router.
 # ============================================================================================================

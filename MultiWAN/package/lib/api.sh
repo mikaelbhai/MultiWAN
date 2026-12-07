@@ -103,6 +103,25 @@ api_mode_node() {
     rm -f "$f"
 }
 
+# What uses the memory: the dashboard's Memory tile, read only when someone clicks it (one cat and one awk, about
+# 0.3 s on the EA8100; nothing runs in the background). Each program's own memory (RssAnon): code and libraries that
+# programs share are not counted once per copy (RSS counted 8 tiny "sleep"s as 8 MB). This kernel has no smaps (PSS).
+api_memory_get() {
+    local total avail kb name cnt sum=0 top="" first=1
+    total=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+    avail=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+    while read -r kb name cnt; do
+        [ -n "$name" ] || continue
+        if [ "$name" = "-all-" ]; then sum=$kb; continue; fi
+        [ $first = 1 ] && first=0 || top="$top,"
+        top="$top{$(jstr name "$name"),$(jnum kb "$kb"),$(jnum count "$cnt")}"
+    done <<EOF
+$(cat /proc/[0-9]*/status 2>/dev/null | awk '/^Name:/ { n = $2 } /^RssAnon:/ { t[n] += $2; c[n]++; s += $2 }
+    END { printf "%d -all- 0\n", s; for (k in t) printf "%d %s %d\n", t[k], k, c[k] }' | sort -rn | head -n 11)
+EOF
+    json_ok "$(jnum total_kb "$total"),$(jnum avail_kb "$avail"),$(jnum programs_kb "$sum"),\"top\":[$top]"
+}
+
 api_status() {
     # [a-z0-9]: the name "router2" has a digit (with [a-z] alone it read as no mode and the panel showed "Main router")
     local mode; mode=$(sh /usr/lib/mwadmin/modeswitch.sh mode | sed -n 's/.*"mode":"\([a-z0-9]*\)".*/\1/p')
@@ -2673,7 +2692,7 @@ api_system_get() {
     # necessarily the address this admin UI was itself reached on (it may be
     # the dedicated :80 alias, or the ROUTER_HOSTNAME, or the :8080 port).
     # The frontend needs the real one to link to it correctly.
-    printf '{"ok":true,%s,%s,%s,%s,%s,%s,%s,%s,%s,"timezones":[%s]}\n' \
+    printf '{"ok":true,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"timezones":[%s]}\n' \
         "$(jstr hostname "$(uget system.@system[0].hostname)")" \
         "$(jstr timezone "$(uget system.@system[0].zonename)")" \
         "$(jstr local_time "$(date '+%Y-%m-%d %H:%M')")" \
@@ -2681,6 +2700,7 @@ api_system_get() {
         "$(jstr board "$(cat /tmp/sysinfo/board_name 2>/dev/null)")" \
         "$(jstr firmware "$(. /etc/openwrt_release; echo "$DISTRIB_DESCRIPTION")")" \
         "$(jstr flash_free "$(df -h /overlay 2>/dev/null | awk 'NR==2{print $4}')")" \
+        "$(jstr extra_flash_free "$(grep -q ' /mnt/flash ' /proc/mounts && df -h /mnt/flash 2>/dev/null | awk 'NR==2{print $4 " of " $2}')")" \
         "$(jnum uptime_s "$(awk '{printf "%d", $1}' /proc/uptime)")" \
         "$(jstr lan_ip "$(uget network.lan.ipaddr)")" \
         "$(printf '%s\n' "$TZ_TABLE" | awk -F'|' '{ printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 }')"
@@ -2782,6 +2802,7 @@ api_dispatch() {
 
     case "$route:$method" in
         /status:GET)              api_status ;;
+        /memory:GET)              api_memory_get ;;
         /ports:GET)               api_ports ;;
         /ports/assign:POST)       api_ports_assign ;;
         /ports/power:POST)        api_ports_power ;;

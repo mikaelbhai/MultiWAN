@@ -15,9 +15,17 @@ install or connect it, and the service does not start.
 The three start-up files ship as templates in `/usr/lib/mwadmin/tailscale/`. Install copies them into place, and each
 software update refreshes them (`tailscale.sh refresh`, run by `setup.sh`).
 
-## Why from the USB drive
+## Where it runs from
 
-Tailscale needs 33 MB. The EA8100 gives OpenWrt 36 MB of its 128 MB flash, and only about 17 MB of that is free.
+Tailscale needs 33 MB, and OpenWrt has only 17 MB free on the EA8100. It runs from the first place in this order:
+
+1. **The router's extra flash (`/mnt/flash`).** On 67.1 the unused 45 MB Linksys area (`syscfg`, mtd10) became UBIFS volume `flash` on Dec 7 2026, with the owner's OK. It gives 35 MB, and Tailscale takes 13 MB there, compressed.
+   - **Backup:** the old contents are on the USB drive in `.baytaar-system/flash-backup/`, with a README holding the sha256 and the restore commands.
+   - **Mounting:** `init.d/mwflash` mounts it at boot, but only where `/etc/mwadmin/flash` names the partition.
+   - **Unlocking:** the area needs `kmod-mtd-rw` (`i_want_a_brick=1`), which unlocks every partition while it is loaded. Nothing writes anywhere but `/mnt/flash`.
+   - **Do not touch:** `alt_kernel` and `alt_rootfs` hold the stock Linksys firmware. U-boot falls back to them after 3 failed starts.
+2. **A USB drive.**
+3. **Memory.**
 
 - **Where the programs live:** in `<drive>/.baytaar-system/tailscale/`, a folder the drive share hides and refuses (`veto files` in `lib/drive.sh`).
 - **Fingerprint check:** before every start, the programs are checked against fingerprints kept on the router (`/etc/tailscale/bin.sha256`). A changed or missing file is never run: a fresh copy comes from the OpenWrt package server (`apk fetch`, checked against the signed index).

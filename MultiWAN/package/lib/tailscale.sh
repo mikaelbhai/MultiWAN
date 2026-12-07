@@ -82,6 +82,7 @@ ts_lan() { ip -4 route show dev br-lan scope link proto kernel 2>/dev/null | awk
 ts_where() {
     local t; t=$(readlink "$TS_BIN" 2>/dev/null)
     case "$t" in
+        /mnt/flash/*) echo "router's own flash" ;;
         /mnt/*) echo "USB drive" ;;
         /tmp/*) echo "memory" ;;
     esac
@@ -90,6 +91,11 @@ ts_where() {
 # Where a new install would run from: the first writable USB drive with 70 MB free, else memory with 120 MB free.
 ts_space() {
     local m a
+    # the router's extra flash (init.d/mwflash): Tailscale takes 13 MB there, compressed
+    if grep -q " /mnt/flash " /proc/mounts && [ -w /mnt/flash ]; then
+        a=$(df -k /mnt/flash 2>/dev/null | awk 'NR == 2 { print $4 }')
+        [ "${a:-0}" -ge 20480 ] && { echo "router's own flash"; return 0; }
+    fi
     for m in /mnt/mw/*; do
         [ -d "$m" ] && [ -w "$m" ] || continue
         a=$(df -k "$m" 2>/dev/null | awk 'NR == 2 { print $4 }')
@@ -224,7 +230,7 @@ ts_remove() {
     ts_running && "$TS_BIN" logout >/dev/null 2>&1
     [ -x /etc/init.d/tailscale ] && { /etc/init.d/tailscale stop; /etc/init.d/tailscale disable; }
     rm -f /etc/init.d/tailscale /usr/sbin/tailscale /etc/hotplug.d/block/99-tailscale "$TS_LOG"
-    rm -rf /etc/tailscale /tmp/tsbin /tmp/tailscale-bin /mnt/mw/*/.baytaar-system/tailscale
+    rm -rf /etc/tailscale /tmp/tsbin /tmp/tailscale-bin /mnt/flash/tailscale /mnt/mw/*/.baytaar-system/tailscale
     local f t=/tmp/sysupgrade.conf.$$ a=""
     for f in $TS_FILES; do a="$a -e $f"; done
     grep -vxF $a /etc/sysupgrade.conf > "$t" 2>/dev/null; cat "$t" > /etc/sysupgrade.conf; rm -f "$t"

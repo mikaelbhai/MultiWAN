@@ -532,6 +532,7 @@ views.dashboard = function () {
     '<div class="card" id="dash-guests"></div>' +
     '<div class="card" id="dash-sites"></div>' +
     '<div class="grid c4" id="dash-stats"></div>' +
+    '<div id="dash-mem"></div>' +
     '<div class="card"><div class="card-head"><div><h3>WAN priority</h3>' +
       '<p>Traffic follows the highest-priority link that is healthy.</p></div></div>' +
       '<div class="card-body tight" id="dash-wans"></div></div>' +
@@ -810,7 +811,12 @@ function renderStatusInto(s) {
            s.mwan_mode === 'balance' ? 'multiple WANs share traffic' : 'one WAN at a time', '') +
       tile('Mode', modeName(s.mode), (s.mode === 'ap' || s.mode === 'node') ? 'routing disabled' : (s.mode === 'router2' ? 'own network, one uplink' : 'multi-WAN active'), '') +
       tile('Uptime', fmtUptime(s.uptime_s), 'load ' + esc(s.load1), '') +
-      tile('Memory', memUsed + '%', fmtBytes(s.mem_avail_kb * 1024) + ' available', memUsed > 85 ? 'warn' : '');
+      tile('Memory', memUsed + '%', fmtBytes(s.mem_avail_kb * 1024) + ' available · click: what uses it', memUsed > 85 ? 'warn' : '')
+        .replace('<div class="stat">', '<div class="stat" data-memtile style="cursor:pointer" title="Show what uses the memory">');
+    if (!st.getAttribute('data-memwired')) {
+      st.setAttribute('data-memwired', '1');
+      st.addEventListener('click', function (e) { if (e.target.closest('[data-memtile]')) showMem(); });
+    }
   }
 
   var w = $('#dash-wans');
@@ -835,6 +841,43 @@ function renderStatusInto(s) {
         '<div>' + speedBadge(x.link_speed_mbps, x.carrier) + '</div></div>';
     }).join('') || '<div class="empty">No WAN interfaces configured.</div>';
   }
+}
+
+/* What uses the memory: read once when the Memory tile is clicked (or Refresh), never in the background. */
+var MEM_NAMES = {
+  tailscaled: 'Tailscale', mwadmin: 'This panel', uhttpd: 'Web server (panel)', sh: 'Router scripts', sleep: 'Router scripts (waiting)',
+  dnsmasq: 'DNS and address assignment', hostapd: 'Wi-Fi', wpa_supplicant: 'Wi-Fi (mesh / uplink)', netifd: 'Network manager',
+  mwan3rtmon: 'Line switching (routes)', mwan3track: 'Line checks', odhcpd: 'IPv6 addresses', rpcd: 'System calls (ubus)',
+  ubusd: 'System bus', procd: 'Service manager', logd: 'System log', dropbear: 'SSH', dbclient: 'Website tunnel (SSH)',
+  ntpd: 'Clock', nlbwmon: 'Bandwidth counter', 'ksmbd.mountd': 'Drive sharing', ksmbd: 'Drive sharing', crond: 'Scheduled jobs',
+  miniupnpd: 'UPnP (games, apps)', curl: 'Downloads / website calls', bandwidth_offlo: 'Bandwidth upload to website',
+  history_offload: 'Site history upload', ujail: 'Sandbox', 'odhcp6c': 'IPv6 from the ISP', udhcpc: 'Address from the ISP'
+};
+function showMem(force) {
+  var el = $('#dash-mem'); if (!el) return;
+  if (el.innerHTML && !force) { el.innerHTML = ''; return; }
+  el.innerHTML = '<div class="card"><div class="card-body"><span class="spinner"></span></div></div>';
+  api('/memory').then(function (m) {
+    if (!document.body.contains(el)) return;
+    var used = Math.max(m.total_kb - m.avail_kb, 0), sys = Math.max(used - m.programs_kb, 0);
+    var rows = (m.top || []).map(function (p) { return { label: MEM_NAMES[p.name] || p.name, prog: p.name, kb: p.kb, n: p.count }; });
+    rows.push({ label: 'System', prog: 'kernel, drivers, Wi-Fi, program code, files in /tmp', kb: sys, n: 0 });
+    rows.sort(function (a, b) { return b.kb - a.kb; });
+    var max = rows.length ? rows[0].kb || 1 : 1;
+    el.innerHTML = '<div class="card"><div class="card-head"><div><h3>What uses the memory</h3>' +
+      '<p>' + esc(fmtBytes(used * 1024)) + ' in use of ' + esc(fmtBytes(m.total_kb * 1024)) +
+      '. Each program&rsquo;s own memory; files the router keeps in memory to be faster are given back when needed and are not counted.</p></div>' +
+      '<div><button class="btn btn-ghost" id="mem-refresh">Refresh</button> <button class="btn btn-ghost" id="mem-close">Close</button></div></div>' +
+      '<div class="card-body tight"><div class="tbl-wrap"><table><tbody>' +
+      rows.map(function (r) {
+        return '<tr><td>' + esc(r.label) + ' <span class="hint mono">' + esc(r.prog) + (r.n > 1 ? ' &times;' + r.n : '') + '</span></td>' +
+          '<td style="width:40%"><div style="height:8px;border-radius:4px;background:var(--accent);opacity:.75;width:' +
+            Math.max(2, Math.round(r.kb / max * 100)) + '%"></div></td>' +
+          '<td class="mono" style="text-align:right;white-space:nowrap">' + esc(fmtBytes(r.kb * 1024)) + '</td></tr>';
+      }).join('') + '</tbody></table></div></div></div>';
+    $('#mem-refresh', el).onclick = function () { showMem(true); };
+    $('#mem-close', el).onclick = function () { el.innerHTML = ''; };
+  }).catch(function (e) { el.innerHTML = ''; toast(e.message, 'error'); });
 }
 
 function tile(k, v, s, cls) {
@@ -2130,8 +2173,8 @@ function tsHtml(t) {
   }
   if (!t.installed) {
     return tsCard('Install Tailscale',
-      'Tailscale needs 33 MB, more than the router&rsquo;s own storage has free, so it runs from a hidden folder on the USB drive ' +
-      '(or from memory when there is no drive). Its files are checked before every start. Your sign-in stays on the router.',
+      'Tailscale needs 33 MB. It runs from the router&rsquo;s extra flash where this router has it, else from a hidden folder on the USB drive ' +
+      '(or from memory when there is neither). Its files are checked before every start. Your sign-in stays on the router.',
       (t.installing ? '<div id="ts-job"></div>' :
         (t.space ? '<p class="hint" style="margin-top:0">It will run from the ' + esc(t.space) + '.</p>' +
           '<button class="btn btn-primary" id="ts-install">Install Tailscale</button>'
@@ -2924,7 +2967,8 @@ views.system = function () {
     page('System', 'Device information, credentials, and maintenance.',
       '<div class="card"><div class="card-head"><h3>Device</h3></div><div class="card-body">' +
         kv('Model', r.model) + kv('Board', r.board) + kv('Firmware', r.firmware) +
-        kv('Free flash', r.flash_free) + kv('Uptime', fmtUptime(r.uptime_s)) + '</div></div>' +
+        kv('Free flash', r.flash_free) + (r.extra_flash_free ? kv('Free extra flash', r.extra_flash_free) : '') +
+        kv('Uptime', fmtUptime(r.uptime_s)) + '</div></div>' +
 
       '<div class="card"><div class="card-head"><h3>Software update</h3></div><div class="card-body" id="upd-body">' +
         (u.error

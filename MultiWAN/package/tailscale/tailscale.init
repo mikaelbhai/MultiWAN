@@ -1,5 +1,6 @@
 #!/bin/sh /etc/rc.common
-# Tailscale, run from the USB drive: it needs 31 MB and the router's own storage has 17 MB free (Dec 7 2026).
+# Tailscale, run from the router's extra flash (/mnt/flash, see init.d/mwflash) or else the USB drive: it needs 33 MB
+# and OpenWrt's own storage has 17 MB free (Dec 7 2026).
 # Installed, updated and removed by /usr/lib/mwadmin/tailscale.sh (the panel's Tailscale page); this copy is a template
 # kept at /usr/lib/mwadmin/tailscale/tailscale.init.
 #
@@ -15,8 +16,9 @@ STOP=10
 SUMS=/etc/tailscale/bin.sha256
 TMPBIN=/tmp/tailscale-bin
 
-ts_drive_dir() {    # the hidden folder on the first USB drive that is mounted and writable
+ts_drive_dir() {    # the router's extra flash (/etc/init.d/mwflash), else the hidden folder on the first USB drive
     local m
+    grep -q " /mnt/flash " /proc/mounts && [ -w /mnt/flash ] && { echo /mnt/flash/tailscale; return 0; }
     for m in /mnt/mw/*; do
         [ -d "$m" ] && [ -w "$m" ] || continue
         echo "$m/.baytaar-system/tailscale"; return 0
@@ -29,8 +31,11 @@ ts_fetch() {        # <dir>: put a fresh, verified copy of both programs there
     rm -rf "$t"; mkdir -p "$t/x" "$1" || return 1
     ( cd "$t" && apk fetch tailscale >/dev/null 2>&1 ) || { logger -t tailscale "could not download tailscale"; return 1; }
     apk extract --allow-untrusted --destination "$t/x" "$t"/tailscale-*.apk >/dev/null 2>&1 || return 1
-    cp "$t/x/usr/sbin/tailscaled" "$t/x/usr/sbin/tailscale" "$1/" || return 1
-    chmod 755 "$1/tailscaled" "$1/tailscale"
+    # one program does both jobs: keep one copy and a link where the drive allows links (not on exFAT/FAT)
+    rm -f "$1/tailscaled" "$1/tailscale"
+    cp "$t/x/usr/sbin/tailscaled" "$1/" || return 1
+    ln -s tailscaled "$1/tailscale" 2>/dev/null || cp "$t/x/usr/sbin/tailscale" "$1/" || return 1
+    chmod 755 "$1/tailscaled" "$1/tailscale" 2>/dev/null
     mkdir -p /etc/tailscale
     ( cd "$t/x/usr/sbin" && sha256sum tailscaled tailscale ) > "$SUMS"
     rm -rf "$t"

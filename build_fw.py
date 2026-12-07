@@ -27,6 +27,8 @@ FILES = [
     ('init.d/mwrelay', '/etc/init.d/mwrelay', 0o755),
     ('init.d/mwexempt', '/etc/init.d/mwexempt', 0o755),
     ('init.d/mwdrive', '/etc/init.d/mwdrive', 0o755),
+    # extra storage on the router's own flash (only where /etc/mwadmin/flash names a partition: 67.1's syscfg)
+    ('init.d/mwflash', '/etc/init.d/mwflash', 0o755),
     # a USB drive plugged in or pulled out: mount it, update the shares
     ('hotplug/30-mwdrive', '/etc/hotplug.d/block/30-mwdrive', 0o644),
     # tests a line when its cable is plugged in (fills provider / public IP / location)

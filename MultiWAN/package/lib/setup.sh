@@ -79,6 +79,9 @@ sysctl -p /etc/sysctl.d/91-mwadmin-nlbwmon.conf >/dev/null 2>&1
 /etc/init.d/mwexempt restart >/dev/null 2>&1
 # shared USB drives (only does anything once drive support is installed)
 /etc/init.d/mwdrive enable >/dev/null 2>&1
+# extra storage on the router's own flash, where one is set up (/etc/mwadmin/flash); does nothing elsewhere
+/etc/init.d/mwflash enable >/dev/null 2>&1
+/etc/init.d/mwflash start >/dev/null 2>&1
 [ -x /usr/sbin/ksmbd.mountd ] && sh /usr/lib/mwadmin/drive.sh boot >/dev/null 2>&1
 # Tailscale (when installed from the panel): newer start-up files from this software, and kept out of the firewall.
 [ -x /etc/init.d/tailscale ] && ( sh /usr/lib/mwadmin/tailscale.sh refresh ) >/dev/null 2>&1 </dev/null &
