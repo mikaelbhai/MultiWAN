@@ -1,0 +1,4 @@
+#!/bin/sh
+# /etc/hotplug.d/block/99-tailscale: a USB drive was mounted after start-up (or came back): start Tailscale from it.
+[ "$ACTION" = add ] || exit 0
+( sleep 15; /etc/init.d/tailscale enabled && ! pidof tailscaled >/dev/null && /etc/init.d/tailscale start ) >/dev/null 2>&1 &

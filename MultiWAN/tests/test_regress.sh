@@ -161,6 +161,10 @@ rb=$(sed -n '/^_rollback_timer() {/,/^}/p' "$LIB/modeswitch.sh")
 check "rollback: the node's link note follows the Wi-Fi that came back" "$(printf '%s' "$rb" | grep -c 'mwadmin.node.uplink=')" 1
 check "rollback: leaves an event that lasts" "$(printf '%s' "$rb" | grep -c 'events.sh add sys warn')" 1
 
+# Dec 7 2026: programs the router runs from the USB drive (Tailscale) live in .baytaar-system, which the drive share
+# must hide and refuse, or anyone allowed to write to the drive could swap them.
+check "drive share hides and refuses .baytaar-system" "$(grep -c "veto files = /.baytaar-system/" "$LIB/drive.sh")" 1
+
 # ============================================================================================================
 # Website (when this checkout has it): Dec 3 2026, a slow router jammed the whole website. The dashboard shares a
 # waiting request instead of sending it again, and the relay takes at most 3 calls at a time per router.
