@@ -11,8 +11,9 @@
 # Learnt on 67.1 (Dec 7 2026):
 # - Tailscale must never write firewall rules (--netfilter-mode=off). Its rules in mwan3's "ip mangle" table made
 #   that table unreadable to iptables-nft: mwan3 status showed no policies (the dashboard said "Active uplink: NONE")
-#   and mwan3 could no longer change its rules on a failover. The fw4 zone "tailscale" (network tailscale =
-#   tailscale0) lets the tailnet reach the home network and the internet instead.
+#   and mwan3 could no longer change its rules on a failover. The fw4 zone "tailscale" (device tailscale0) lets the
+#   tailnet reach the home network and the internet instead.
+# - tailscale0 must not be a netifd interface: an "ifup" of it wiped Tailscale's addresses and routes (see ts_netcfg).
 # - "tailscale up" refuses changed settings unless all of them are given again: ts_up always passes every setting,
 #   with --reset, rebuilt from the current ones. Day-to-day changes use "tailscale set".
 # - apk info <pkg> answers 0 even for a package that is not installed: the tunnel driver is checked by loading it.
@@ -53,8 +54,11 @@ ts_net_quick() { ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.
 # check the internet every 5 s; after 3 failures in a row (at most about 30 s: the exit node went offline, lost its own
 # internet, or sends it back through this router in a loop) go back to this router's own lines and leave an event.
 ts_watch() {
-    local fails=0 xip name
+    local fails=0 xip name k=0
     while sleep 5; do
+        # once a minute: Tailscale still has its address (see ts_addr_ok)
+        k=$((k + 1))
+        if [ $k -ge 12 ]; then k=0; ts_addr_ok || { ts_heal && return 0; }; fi
         ts_exit_set || { fails=0; continue; }
         if ts_net_ok; then fails=0; continue; fi
         fails=$((fails + 1))
@@ -67,6 +71,25 @@ ts_watch() {
         sh /usr/lib/mwadmin/events.sh add sys warn "The exit node ${name:-on Tailscale} stopped passing internet, so the home internet went back to this router's own lines. This router will not use that exit node again." >/dev/null 2>&1
         fails=0
     done
+}
+
+# Is Tailscale's own address on tailscale0? Signed in but without it, the router cannot answer any Tailscale device
+# (its replies went out the internet line instead), and Tailscale does not notice. Cheap: the Tailscale program is only
+# asked when the address is missing (also before sign-in, when there is none to have).
+ts_addr_ok() {
+    ip -4 addr show dev tailscale0 2>/dev/null | grep -q ' inet ' && return 0
+    [ -z "$("$TS_BIN" ip -4 2>/dev/null)" ]
+}
+# Restart Tailscale, which sets its addresses and routes again; at most once every 5 minutes (answers 1 when skipped).
+# The restart stops this guard too, so it runs in its own session.
+TS_HEAL=/tmp/tailscale-heal
+ts_heal() {
+    local now last
+    now=$(cut -d. -f1 /proc/uptime); last=$(cat "$TS_HEAL" 2>/dev/null)
+    [ -n "$last" ] && [ $((now - last)) -lt 300 ] && return 1
+    echo "$now" > "$TS_HEAL"
+    logger -t tailscale "tailscale0 lost its address: restarting Tailscale"
+    setsid /etc/init.d/tailscale restart >/dev/null 2>&1 </dev/null &
 }
 
 # Exit nodes that did not work for this router are never used by it again (owner's rule, Dec 7 2026): a device that
@@ -143,24 +166,33 @@ ts_up() {
 }
 
 # The zone, forwardings and the open UDP port Tailscale needs; nothing is changed when they are already there.
+# Sets TS_NC_RESTART=1 when Tailscale must be restarted to get its addresses back (the old interface was removed).
 ts_netcfg() {
     local ch=0 f n r s d
-    if ! uci -q get network.tailscale >/dev/null; then
-        uci set network.tailscale=interface
-        uci set network.tailscale.proto=none
-        uci set network.tailscale.device=tailscale0
+    TS_NC_RESTART=0
+    # tailscale0 is NOT a network interface (no network.tailscale): the network service wiped Tailscale's addresses and
+    # routes every time it set that interface up again (any ifup, network restart or mode switch) and Tailscale never
+    # put them back, so no Tailscale device could reach the router any more (67.1, Dec 7 2026). The firewall zone names
+    # the device itself instead.
+    if uci -q get network.tailscale >/dev/null; then
+        uci delete network.tailscale
         uci commit network
         ubus call network reload >/dev/null 2>&1
+        TS_NC_RESTART=1
     fi
     if ! uci -q get firewall.tailscale >/dev/null; then
         uci set firewall.tailscale=zone
         uci set firewall.tailscale.name=tailscale
-        uci set firewall.tailscale.network=tailscale
         uci set firewall.tailscale.input=ACCEPT
         uci set firewall.tailscale.output=ACCEPT
         uci set firewall.tailscale.forward=ACCEPT
         ch=1
     fi
+    uci -q get firewall.tailscale.network >/dev/null && { uci delete firewall.tailscale.network; ch=1; }
+    case " $(uci -q get firewall.tailscale.device) " in
+        *" tailscale0 "*) ;;
+        *) uci add_list firewall.tailscale.device=tailscale0; ch=1 ;;
+    esac
     # traffic from home devices out to Tailscale (an exit node, another device) leaves with this router's address
     [ "$(uci -q get firewall.tailscale.masq)" = 1 ] || { uci set firewall.tailscale.masq=1; ch=1; }
     for f in ts_to_lan:tailscale:lan ts_to_wan:tailscale:wan lan_to_ts:lan:tailscale; do
@@ -252,8 +284,8 @@ ts_refresh() {
     fi
     [ -f "$TS_TPL/tailscale.init" ] || return 0
     ts_netcfg
-    if ts_files; then
-        log "tailscale: new start-up files, restarting"
+    if ts_files || [ "$TS_NC_RESTART" = 1 ]; then
+        log "tailscale: new start-up files or network settings, restarting"
         /etc/init.d/tailscale enabled && /etc/init.d/tailscale restart
     elif ts_running; then
         ts_prefs

@@ -38,8 +38,8 @@ Tailscale runs with `--netfilter-mode=off`. On Dec 7 2026 its own rules in mwan3
 unreadable to iptables-nft. The dashboard then showed "Active uplink: NONE", and mwan3 could no longer change its
 rules on a failover. Our fw4 config does the job instead:
 
-- **Network interface:** `tailscale` (device `tailscale0`, proto none).
-- **Firewall zone:** `tailscale` (input, output, forward allowed, masquerade), with forwardings tailscale to lan, tailscale to wan, lan to tailscale.
+- **No network interface:** `tailscale0` is deliberately not a netifd interface. On Dec 7 2026 any `ifup` of the old `network.tailscale` (a network restart, a mode switch, a line set up again) wiped Tailscale's address and routes. Tailscale never put them back, so no Tailscale device could reach the router. An update removes the old interface and restarts Tailscale; the exit-node guard also restarts Tailscale (at most once in 5 minutes) if it is signed in but its address is gone.
+- **Firewall zone:** `tailscale` (device `tailscale0`; input, output, forward allowed, masquerade), with forwardings tailscale to lan, tailscale to wan, lan to tailscale.
 - **Translation into the home:** `ts_snat` masquerades 100.64.0.0/10 into the home network, so devices that trust only the home network accept Tailscale traffic.
 - **Open port:** `ts_udp` opens UDP 41641 on the WAN for direct connections.
 

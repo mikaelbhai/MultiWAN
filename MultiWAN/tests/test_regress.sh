@@ -319,6 +319,55 @@ check "exit node guard: leaves a working exit node alone" "$(cat "$TSW/calls" 2>
 rm -f "$TSW/sleep_max"
 check "exit node guard: runs as part of the Tailscale service" "$(grep -c 'tailscale.sh watch' "$PKG/tailscale/tailscale.init")" 1
 
+# Dec 7 2026: tailscale0 was a network interface (network.tailscale, proto none). Any "ifup" of it (network restart,
+# mode switch, a line set up again) wiped Tailscale's address and routes, Tailscale never put them back, and the
+# router answered Tailscale devices out its internet line: no device could reach its panel or SSH over Tailscale.
+# Now: no network interface (the firewall zone names the device), an old one is removed and Tailscale restarted, and
+# the guard restarts Tailscale if its address goes missing anyway.
+cat > "$TSW/bin/uci" <<'EOF'
+#!/bin/bash
+[ "$1" = "-q" ] && shift
+f=$TSW/uci.txt; touch "$f"; c=$1; k=${2%%=*}; v=${2#*=}
+case "$c" in
+  get)      awk -v k="$k" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); f = 1 } END { exit !f }' "$f" ;;
+  set)      grep -v "^$k=" "$f" > "$f.n"; echo "$k=$v" >> "$f.n"; mv "$f.n" "$f" ;;
+  add_list) o=$(awk -v k="$k" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$f")
+            grep -v "^$k=" "$f" > "$f.n"; echo "$k=${o:+$o }$v" >> "$f.n"; mv "$f.n" "$f" ;;
+  delete)   grep -q "^$k[.=]" "$f" || exit 1; grep -v "^$k[.=]" "$f" > "$f.n"; mv "$f.n" "$f" ;;
+esac
+EOF
+printf '#!/bin/bash\necho "ubus $*" >> "$TSW/calls"\n' > "$TSW/bin/ubus"
+chmod +x "$TSW/bin/uci" "$TSW/bin/ubus"
+printf 'network.tailscale=interface\nnetwork.tailscale.proto=none\nnetwork.tailscale.device=tailscale0\nfirewall.tailscale=zone\nfirewall.tailscale.name=tailscale\nfirewall.tailscale.network=tailscale\n' > "$TSW/uci.txt"
+r=$(ts_run 'ts_netcfg; echo "restart=$TS_NC_RESTART"')
+check "tailscale0 is not a network interface: an old one is removed and Tailscale restarted" \
+    "$(grep -c '^network\.tailscale' "$TSW/uci.txt")/$(grep -c '^firewall\.tailscale\.network=' "$TSW/uci.txt")/$(grep -c '^firewall\.tailscale\.device=tailscale0$' "$TSW/uci.txt")/$(printf '%s' "$r" | tail -n 1)" "0/0/1/restart=1"
+r=$(ts_run 'ts_netcfg; echo "restart=$TS_NC_RESTART"')
+check "tailscale0 is not a network interface: a second run changes nothing" \
+    "$(grep -c 'tailscale0' "$TSW/uci.txt")/$(grep -c '^network\.' "$TSW/uci.txt")/$(printf '%s' "$r" | tail -n 1)" "1/0/restart=0"
+: > "$TSW/uci.txt"; ts_run ts_netcfg >/dev/null
+check "tailscale0 is not a network interface: a new install never makes one" \
+    "$(grep -c '^network\.' "$TSW/uci.txt")/$(grep -c '^firewall\.tailscale\.device=tailscale0$' "$TSW/uci.txt")/$(grep -c '^firewall\.ts_snat\.target=MASQUERADE$' "$TSW/uci.txt")" "0/1/1"
+check "tailscale0 is not a network interface: nothing in the software makes one" "$(grep -rc 'uci set network.tailscale' "$PKG" | awk -F: '{ s += $2 } END { print s }')" 0
+check "tailscale0 is not a network interface: an update restarts Tailscale after removing the old one" "$(grep -c 'ts_files || \[ "\$TS_NC_RESTART" = 1 \]' "$LIB/tailscale.sh")" 1
+# the guard's address check: once a minute (12 rounds of 5 s), restart when signed in but the address is gone
+printf '#!/bin/bash\necho "setsid $*" >> "$TSW/calls"\n' > "$TSW/bin/setsid"; chmod +x "$TSW/bin/setsid"
+cp "$TSW/tailscale" "$TSW/tailscale.save"
+sed -i 's|^  "debug prefs")|  "ip -4") [ -f "$TSW/signed_in" ] \&\& echo 100.64.0.1 ;;\n  "debug prefs")|' "$TSW/tailscale"
+sed -i 's|^  \*"table 52"\*)|  *"addr show dev tailscale0"*) [ -f "$TSW/addr_ok" ] \&\& echo "    inet 100.64.0.1/32 scope global tailscale0" ;;\n  *"table 52"*)|' "$TSW/bin/ip"
+echo 'TS_HEAL=$TSW/heal' >> "$TSW/prelude.sh"
+rm -f "$TSW/xn" "$TSW/heal" "$TSW/addr_ok"; touch "$TSW/signed_in"; echo 13 > "$TSW/sleep_max"
+ts_run ts_watch >/dev/null
+check "tailscale address guard: signed in without its address, Tailscale is restarted (once)" \
+    "$(grep -c '^setsid /etc/init.d/tailscale restart$' "$TSW/calls")/$(grep -c 'lost its address' "$TSW/logger")/$(cat "$TSW/sleeps")" "1/1/12"
+echo 30 > "$TSW/sleep_max"; ts_run ts_watch >/dev/null
+check "tailscale address guard: at most one restart in 5 minutes" "$(cat "$TSW/calls" 2>/dev/null | grep -c '^setsid')" 0
+rm -f "$TSW/heal"; touch "$TSW/addr_ok"; ts_run ts_watch >/dev/null
+check "tailscale address guard: leaves Tailscale alone while it has its address" "$(cat "$TSW/calls" 2>/dev/null | grep -c '^setsid')" 0
+rm -f "$TSW/addr_ok" "$TSW/signed_in"; ts_run ts_watch >/dev/null
+check "tailscale address guard: no restarts before sign-in (no address to have)" "$(cat "$TSW/calls" 2>/dev/null | grep -c '^setsid')" 0
+cp "$TSW/tailscale.save" "$TSW/tailscale"; rm -f "$TSW/sleep_max"
+
 # ============================================================================================================
 # Dec 7 2026: the dashboard's Memory tile shows what uses the memory, read only when clicked (owner: "without taking up
 # additional resources"). Each program's own memory (RssAnon): with RSS, 8 tiny "sleep"s showed as 8 MB.
