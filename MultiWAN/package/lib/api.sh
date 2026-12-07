@@ -77,6 +77,8 @@ mwan3_mode() {
 . /usr/lib/mwadmin/node.sh
 # WPS push button for the main Wi-Fi (/wifi/wps, /wifi/wps/start).
 . /usr/lib/mwadmin/wps.sh
+# Tailscale: install, sign in, share the home network, exit node (/tailscale).
+. /usr/lib/mwadmin/tailscale.sh
 
 # A value for a shell file that is sourced: single-quoted, so nothing in it (a Wi-Fi password) is ever run.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
@@ -2359,33 +2361,6 @@ api_failover_test_result() {
     fi
 }
 
-api_wg_get() {
-    local present=0
-    command -v wg >/dev/null 2>&1 && present=1
-    printf '{"ok":true,%s,"peers":[' "$(jbool installed "$present")"
-    if [ "$present" = "1" ]; then
-        local first=1 s
-        for s in $(uci show network 2>/dev/null | sed -n "s/^network\.\([a-z0-9_]*\)=wireguard_.*$/\1/p"); do
-            [ $first -eq 0 ] && printf ','
-            first=0
-            printf '{%s,%s,%s}' \
-                "$(jstr id "$s")" \
-                "$(jstr description "$(uget network.$s.description)")" \
-                "$(jstr endpoint "$(uget network.$s.endpoint_host)")"
-        done
-    fi
-    printf '],%s,%s}\n' \
-        "$(jstr iface "$(uci show network 2>/dev/null | sed -n "s/^network\.\([a-z0-9_]*\)\.proto='wireguard'$/\1/p" | head -n1)")" \
-        "$(jstr note 'WireGuard on this router is CPU-bound at roughly 82-99 Mbps. Routing all traffic through a tunnel will cap your throughput at about that.')"
-}
-
-api_wg_keygen() {
-    command -v wg >/dev/null 2>&1 || { json_error "wireguard-tools is not installed."; return; }
-    local priv pub
-    priv=$(wg genkey); pub=$(printf '%s' "$priv" | wg pubkey)
-    json_ok "$(printf '%s,%s' "$(jstr private_key "$priv")" "$(jstr public_key "$pub")")"
-}
-
 # ===========================================================================
 # REMOTE ACCESS — outbound SSH relay tunnel for internet admin access.
 # ===========================================================================
@@ -2862,6 +2837,14 @@ api_dispatch() {
         /drives/eject:POST)       api_drives_eject ;;
         /drives/password:POST)    api_drives_password ;;
         /drives/forget:POST)      api_drives_forget ;;
+        /tailscale:GET)           api_tailscale_get ;;
+        /tailscale/install:POST)  api_tailscale_install ;;
+        /tailscale/remove:POST)   api_tailscale_remove ;;
+        /tailscale/up:POST)       api_tailscale_up ;;
+        /tailscale/down:POST)     api_tailscale_down ;;
+        /tailscale/logout:POST)   api_tailscale_logout ;;
+        /tailscale/settings:POST) api_tailscale_settings ;;
+        /tailscale/exitnode:POST) api_tailscale_exitnode ;;
         /exempt:GET)              api_exempt_get ;;
         /exempt/add:POST)         api_exempt_add ;;
         /exempt/del:POST)         api_exempt_del ;;
@@ -2925,8 +2908,6 @@ api_dispatch() {
         /alerts/test:POST)        api_alerts_test ;;
         /qos:GET)                 api_qos_get ;;
         /qos:POST)                api_qos_set ;;
-        /wireguard:GET)           api_wg_get ;;
-        /wireguard/keygen:POST)   api_wg_keygen ;;
         /remote:GET)              api_remote_get ;;
         /remote:POST)             api_remote_set ;;
         /remote/keygen:POST)      api_remote_keygen ;;

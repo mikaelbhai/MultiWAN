@@ -1,43 +1,47 @@
-# Tailscale on a Baytaar router, run from the USB drive
+# Tailscale on a Baytaar router
 
-Installed by hand on the home router (MultiWAN, Linksys EA8100, 192.168.67.1) on Dec 7 2026. It is not part of the
-Baytaar software bundle yet.
+Since Dec 7 2026 Tailscale is part of the Baytaar software: the panel's **Tailscale** page installs it, signs in,
+shares the home network, offers this router as an exit node, or sends the home's internet through another device's
+exit node. It is an option in **Mode 1 (main router) only**. In the other modes the page says so, the router refuses to
+install or connect it, and the service does not start.
+
+| In the software | What it does |
+|---|---|
+| `package/lib/tailscale.sh` | the panel API (`/tailscale...`), install, remove, refresh after an update, the exit-node guard |
+| `package/tailscale/tailscale.init` | start-up file, installed as `/etc/init.d/tailscale` |
+| `package/tailscale/tailscale.cli` | the `tailscale` command, installed as `/usr/sbin/tailscale` |
+| `package/tailscale/99-tailscale.hotplug` | starts it when the USB drive is mounted after boot |
+
+The three start-up files ship as templates in `/usr/lib/mwadmin/tailscale/`. Install copies them into place, and each
+software update refreshes them (`tailscale.sh refresh`, run by `setup.sh`).
 
 ## Why from the USB drive
 
-Tailscale needs 31 MB once installed. The EA8100 gives OpenWrt 36 MB of its 128 MB flash, and only about 17 MB of that
-is free. Linksys keeps the rest: 45 MB for its own settings and 36 MB for a spare copy of the firmware.
+Tailscale needs 33 MB. The EA8100 gives OpenWrt 36 MB of its 128 MB flash, and only about 17 MB of that is free.
 
-## How it works
+- **Where the programs live:** in `<drive>/.baytaar-system/tailscale/`, a folder the drive share hides and refuses (`veto files` in `lib/drive.sh`).
+- **Fingerprint check:** before every start, the programs are checked against fingerprints kept on the router (`/etc/tailscale/bin.sha256`). A changed or missing file is never run: a fresh copy comes from the OpenWrt package server (`apk fetch`, checked against the signed index).
+- **No drive:** that copy runs from memory (`/tmp`).
+- **The sign-in:** stays in `/etc/tailscale`, kept across updates (`/etc/sysupgrade.conf`).
 
-| On the router (flash) | What it is |
-|---|---|
-| `/etc/init.d/tailscale` (`tailscale.init`) | starts it |
-| `/usr/sbin/tailscale` (`tailscale.cli`) | the `tailscale` command |
-| `/etc/hotplug.d/block/99-tailscale` (`99-tailscale.hotplug`) | starts it when the drive is mounted after boot |
-| `/etc/tailscale/tailscaled.state` | the login |
-| `/etc/tailscale/bin.sha256` | fingerprints of the programs |
-| `kmod-tun` | the network driver Tailscale needs (apk) |
+## Firewall: Tailscale never writes its own rules
 
-- **Where the programs live:** in `<drive>/.baytaar-system/tailscale/`. The drive share hides this folder and refuses access to it (`veto files` in `lib/drive.sh`).
-- **Fingerprint check:** before every start, the programs are checked against the fingerprints kept on the router's own storage.
-- **Changed or missing programs:** a changed or missing file is never run. Instead a fresh copy comes from the OpenWrt package server (`apk fetch`, checked against the signed index) and goes back on the drive.
-- **No drive:** the same fresh copy runs from memory (`/tmp`).
-- **The login:** stays on the router's own storage, so a missing drive does not lose it.
-- **Updates:** the files on flash are listed in `/etc/sysupgrade.conf`.
-
-## Network
+Tailscale runs with `--netfilter-mode=off`. On Dec 7 2026 its own rules in mwan3's `ip mangle` table made that table
+unreadable to iptables-nft. The dashboard then showed "Active uplink: NONE", and mwan3 could no longer change its
+rules on a failover. Our fw4 config does the job instead:
 
 - **Network interface:** `tailscale` (device `tailscale0`, proto none).
-- **Firewall zone:** `tailscale` (input, output and forward allowed), with forwardings tailscale to lan, tailscale to wan, and lan to tailscale.
-- **Start command:** `tailscale up --hostname=multiwan --advertise-routes=192.168.67.0/24 --advertise-exit-node --accept-dns=false`
-- **Approval:** the advertised route and the exit node take effect only once approved in the Tailscale admin console.
+- **Firewall zone:** `tailscale` (input, output, forward allowed, masquerade), with forwardings tailscale to lan, tailscale to wan, lan to tailscale.
+- **Translation into the home:** `ts_snat` masquerades 100.64.0.0/10 into the home network, so devices that trust only the home network accept Tailscale traffic.
+- **Open port:** `ts_udp` opens UDP 41641 on the WAN for direct connections.
 
-## Install on another router
+## Using another device's exit node: no loops, no cut-offs
 
-1. `apk add kmod-tun`
-2. Copy the three files to the router, then run `chmod 755` on the init script and the command.
-3. Make sure a USB drive is mounted under `/mnt/mw/`.
-4. Run `/etc/init.d/tailscale enable` and then `/etc/init.d/tailscale start`.
-5. Add the network interface and the firewall zone above.
-6. Run `tailscale up ...` and open the sign-in link it prints.
+While an exit node is in use, the whole home's internet goes through it. So:
+
+1. **Loop check:** a device that reaches Tailscale from inside this router's own networks, or from this router's own public address, is refused. Its internet comes through this router, so using it would go round in a loop. A PC behind the Google Wifi is one of these.
+2. **Try-out:** the router tries the exit node for up to about 12 seconds. If no internet comes through, it goes straight back to its own lines.
+3. **Guard:** a second process of the Tailscale service checks the internet every 5 seconds. After 3 misses in a row it goes back to its own lines and leaves an event.
+4. **Never again:** a device that failed any of these is listed in `/etc/tailscale/bad-exit` and never used by this router again. The list is cleared only by removing Tailscale.
+
+Every rule above has a check in `tests/test_regress.sh`.

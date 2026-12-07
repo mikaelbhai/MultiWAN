@@ -42,6 +42,18 @@ CONFIGS="network firewall dhcp wireless mwan3 system"
 uci() { command uci ${MW_UCI_DIR:+-c "$MW_UCI_DIR"} "$@"; }
 svc() { [ -n "$MW_DRY" ] || "$@"; }
 
+# Tailscale is only available in Mode 1 (main router): it stops when the router leaves Mode 1 and starts again when it
+# comes back (lib/tailscale.sh, ts_mode_ok; the start-up file refuses to start it in other modes too).
+ms_tailscale() {
+    [ -x /etc/init.d/tailscale ] || return 0
+    if [ "$(current_mode)" = router ]; then
+        /etc/init.d/tailscale enabled && /etc/init.d/tailscale start >/dev/null 2>&1
+    else
+        /etc/init.d/tailscale stop >/dev/null 2>&1
+    fi
+    return 0
+}
+
 current_mode() {
     if [ -f "$MODE_FILE" ]; then
         cat "$MODE_FILE"
@@ -166,7 +178,7 @@ apply_ap_mode() {
     done
 
     uci commit
-    [ -n "$MW_DRY" ] || echo ap > "$MODE_FILE"
+    [ -n "$MW_DRY" ] || { echo ap > "$MODE_FILE"; ms_tailscale; }
 }
 
 # --- Apply Router 2 (DHCP on) -------------------------------------------------
@@ -235,7 +247,7 @@ apply_router2_mode() {
     svc /etc/init.d/firewall enable 2>/dev/null
 
     uci commit
-    [ -n "$MW_DRY" ] || echo router2 > "$MODE_FILE"
+    [ -n "$MW_DRY" ] || { echo router2 > "$MODE_FILE"; ms_tailscale; }
 }
 
 # --- Apply Router mode --------------------------------------------------------
@@ -259,7 +271,7 @@ apply_node_mode() {
     esac
     uci set mwadmin.node='node'; uci set mwadmin.node.uplink="$NODE_UPLINK"
     uci commit
-    [ -n "$MW_DRY" ] || echo node > "$MODE_FILE"
+    [ -n "$MW_DRY" ] || { echo node > "$MODE_FILE"; ms_tailscale; }
     log "mode 3 (node, $NODE_UPLINK) applied"
 }
 
@@ -271,6 +283,7 @@ apply_router_mode() {
     /etc/init.d/mwan3 enable 2>/dev/null
 
     echo router > "$MODE_FILE"
+    ms_tailscale
 }
 
 # --- Rollback machinery -------------------------------------------------------
@@ -375,7 +388,7 @@ _rollback_timer() {
     # used for a plain LAN IP/netmask revert) restore config files without
     # representing a mode of their own, so MODE_FILE is left untouched.
     case "$restore_to" in
-        router|ap|router2|node) echo "$restore_to" > "$MODE_FILE" ;;
+        router|ap|router2|node) echo "$restore_to" > "$MODE_FILE"; ms_tailscale ;;
     esac
     rm -f "$PENDING_FILE" "$TIMER_FILE"
     # Reboot rather than reload: the failed mode left services in an unknown

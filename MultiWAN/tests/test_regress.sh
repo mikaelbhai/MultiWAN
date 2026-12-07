@@ -166,6 +166,160 @@ check "rollback: leaves an event that lasts" "$(printf '%s' "$rb" | grep -c 'eve
 check "drive share hides and refuses .baytaar-system" "$(grep -c "veto files = /.baytaar-system/" "$LIB/drive.sh")" 1
 
 # ============================================================================================================
+# Dec 7 2026: Tailscale wrote its own rules into mwan3's "ip mangle" table. iptables-nft could no longer read that
+# table, so mwan3 status listed no policies (dashboard: "Active uplink: NONE") and mwan3 could not change its rules
+# on a failover. Tailscale must always run with --netfilter-mode=off; our fw4 zone does its firewall work.
+# ============================================================================================================
+TSF="$LIB/tailscale.sh $PKG/tailscale/tailscale.init"
+check "tailscale: every 'tailscale up' keeps it out of the firewall" \
+    "$(cat $TSF | grep -E '(TS_BIN"|tailscale) up( |$)' | grep -vc 'netfilter-mode=off')" 0
+check "tailscale: the service turns the firewall writing off at every start" \
+    "$(grep -c 'set --netfilter-mode=off' "$PKG/tailscale/tailscale.init")" 1
+check "tailscale: a software update refreshes it (newer start-up files, firewall writing off)" \
+    "$(grep -c 'tailscale.sh refresh' "$LIB/setup.sh")" 1
+check "tailscale: the start-up templates are in the bundle" \
+    "$(grep -c "'tailscale/tailscale.init'\|'tailscale/tailscale.cli'\|'tailscale/99-tailscale.hotplug'" "$PKG/../../build_fw.py" 2>/dev/null || echo 3)" 3
+# Dec 7 2026, same day: with Tailscale's rules off, Tailscale traffic reached home devices from 100.x addresses and
+# devices that trust only the home network refused it (Router 1's SSH). Our firewall must translate it instead.
+check "tailscale: traffic into the home network gets the router's address (masquerade from 100.64.0.0/10)" \
+    "$(awk '/^ts_netcfg\(\)/, /^}/' "$LIB/tailscale.sh" | grep -c 'ts_snat.src=lan\|ts_snat.src_ip=100.64.0.0/10\|ts_snat.target=MASQUERADE')" 3
+check "tailscale: removing it takes the translation away too" "$(grep -c 'for f in firewall.ts_snat ' "$LIB/tailscale.sh")" 1
+# ---- the Tailscale page and its rules, run for real against a stand-in tailscale command
+TSW=$W/ts; mkdir -p "$TSW/bin"; export TSW LIB; rm -f "$TSW/bad-exit"
+printf '#!/bin/bash\nexec python -I "%s/ts_jsonfilter.py" "$@"\n' "$T" > "$TSW/bin/jsonfilter"
+cat > "$TSW/tailscale" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$TSW/calls"
+case "$1 $2" in
+  "debug prefs")   cat "$TSW/prefs.json" ;;
+  "status --json") cat "$TSW/status.json" ;;
+  "status ")       cat "$TSW/status.txt" ;;
+  "set "*)         case "$*" in *"--exit-node=") rm -f "$TSW/xn" ;; *"--exit-node=1"*) touch "$TSW/xn" ;; esac ;;
+esac
+EOF
+cat > "$TSW/bin/ip" <<'EOF'
+#!/bin/bash
+case "$*" in
+  *"table 52"*)              [ -f "$TSW/xn" ] && echo "default dev tailscale0" ;;
+  *"route show scope link"*) echo "192.168.67.0/24 dev br-lan proto kernel scope link src 192.168.67.1"
+                             echo "192.168.21.0/24 dev lan1 proto kernel scope link src 192.168.21.3" ;;
+esac
+EOF
+# like OpenWrt's: "ip/prefix" (a second argument must be a dotted netmask: "ip 24" prints an error and no NETWORK=)
+cat > "$TSW/bin/ipcalc.sh" <<'EOF'
+#!/bin/bash
+case "$2" in ""|*.*.*.*) ;; *) echo "Not a dotted quad ($2)"; exit 1 ;; esac
+case "$1" in */*) ;; *) echo "IP=$1"; exit 0 ;; esac
+python -c "import ipaddress, sys; print('NETWORK=%s' % ipaddress.ip_network(sys.argv[1], strict=False).network_address)" "$1"
+EOF
+printf '#!/bin/bash\n[ -f "$TSW/ping_ok" ]\n' > "$TSW/bin/ping"
+printf '#!/bin/bash\necho "$*" >> "$TSW/logger"\n' > "$TSW/bin/logger"
+cat > "$TSW/bin/sleep" <<'EOF'
+#!/bin/bash
+n=$(cat "$TSW/sleeps" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$TSW/sleeps"
+[ $n -le "$(cat "$TSW/sleep_max" 2>/dev/null || echo 100)" ]
+EOF
+chmod +x "$TSW/tailscale" "$TSW/bin/"*
+cat > "$TSW/prefs.json" <<'EOF'
+{"Hostname": "home-router", "WantRunning": true, "NetfilterMode": 2, "AdvertiseRoutes": ["0.0.0.0/0", "::/0", "192.168.67.0/24"]}
+EOF
+cat > "$TSW/status.json" <<'EOF'
+{"Version": "1.104.6-1 (OpenWrt)", "BackendState": "Running", "AuthURL": "",
+ "CurrentTailnet": {"Name": "owner@example.com"},
+ "Self": {"HostName": "home-router", "DNSName": "home-router.example.ts.net.", "TailscaleIPs": ["100.64.0.1", "fd7a::1"],
+          "Addrs": ["203.0.113.7:41641", "192.168.67.1:41641"],
+          "PrimaryRoutes": ["192.168.67.0/24"], "AllowedIPs": ["100.64.0.1/32", "192.168.67.0/24"], "KeyExpiry": "2027-06-05T06:19:01Z"}}
+EOF
+cat > "$TSW/status.txt" <<'EOF'
+100.64.0.1      home-router  owner@  linux    -
+100.64.0.2      laptop       owner@  windows  active; offers exit node; direct 192.0.2.5:41641, tx 100 rx 200
+100.64.0.3      phone        owner@  android  offline, last seen 3d ago
+100.64.0.4      pc           owner@  windows  idle; offers exit node; direct 192.168.67.167:41641, tx 1 rx 2
+100.64.0.5      office       owner@  windows  idle; offers exit node; direct 203.0.113.7:41642, tx 1 rx 2
+100.64.0.6      remote       owner@  linux    idle; offers exit node; direct 198.51.100.9:41641, tx 1 rx 2
+EOF
+cat > "$TSW/prelude.sh" <<'EOF'
+JOB_DIR=$TSW/job
+jstr() { printf '"%s":"%s"' "$1" "$2"; }
+jbool() { case "$2" in 1|true) printf '"%s":true' "$1" ;; *) printf '"%s":false' "$1" ;; esac; }
+json_ok() { printf '{"ok":true,%s}\n' "$1"; }
+json_error() { printf '{"ok":false,"error":"%s"}\n' "$1"; }
+job_running() { return 1; }
+log() { :; }
+bodyval() { eval "printf '%s' \"\$BODY_$1\""; }
+. "$LIB/tailscale.sh"
+TS_BIN=$TSW/tailscale; TS_LOG=$TSW/none; TS_MODE_FILE=$TSW/mode; TS_BAD=$TSW/bad-exit
+ts_installed() { return 0; }; ts_space() { echo "USB drive"; }; ts_lan() { echo 192.168.67.0/24; }
+EOF
+# ts_run "<shell>": run it with the stand-ins, fresh call log
+ts_run() { rm -f "$TSW/calls" "$TSW/logger" "$TSW/sleeps"; PATH="$TSW/bin:$PATH" bash -c ". \"\$TSW/prelude.sh\"; $1" 2>&1; }
+tsj=$(ts_run api_tailscale_get)
+check "tailscale page: answer is JSON with the router's state" \
+    "$(printf '%s' "$tsj" | json "d['running'], d['state'], d['ip'], d['account'], d['version'], d['allowed']" 2>&1)" "True Running 100.64.0.1 owner@example.com 1.104.6-1 True"
+check "tailscale page: shared network approved, exit node waiting for approval" \
+    "$(printf '%s' "$tsj" | json "d['share'], d['share_ok'], d['exit'], d['exit_ok']" 2>&1)" "True True True False"
+check "tailscale page: warns when Tailscale writes firewall rules itself" "$(printf '%s' "$tsj" | json "d['firewall_ok']" 2>&1)" False
+check "tailscale page: other devices, without this router" \
+    "$(printf '%s' "$tsj" | json "' '.join(p['name'] + ':' + p['state'] + ':' + p['via'] + ':' + p['seen'] for p in d['peers'])" 2>&1)" \
+    "laptop:active:direct: phone:offline::3d ago pc:online:direct: office:online:direct: remote:online:direct:"
+check "tailscale page: devices that reach Tailscale through this router are marked (home network, own public address)" \
+    "$(printf '%s' "$tsj" | json "' '.join(p['name'] + ':' + str(p['at_home']) for p in d['peers'])" 2>&1)" \
+    "laptop:False phone:False pc:True office:True remote:False"
+
+# Dec 7 2026 (owner's choice): Tailscale is an option in Mode 1 (main router) only, nowhere else.
+echo router2 > "$TSW/mode"
+check "tailscale Mode 1 only: the page says so in other modes" "$(ts_run api_tailscale_get | json "d['allowed']")" False
+check "tailscale Mode 1 only: no install in other modes" "$(ts_run api_tailscale_install | grep -c 'only available in Mode 1')" 1
+check "tailscale Mode 1 only: no connecting in other modes" "$(ts_run api_tailscale_up | grep -c 'only available in Mode 1')" 1
+check "tailscale Mode 1 only: no exit node in other modes" "$(ts_run 'BODY_ip=100.64.0.2 api_tailscale_exitnode' | grep -c 'only available in Mode 1')" 1
+echo router > "$TSW/mode"
+check "tailscale Mode 1 only: the service refuses to start in other modes" \
+    "$(grep -c 'only available in Mode 1' "$PKG/tailscale/tailscale.init")" 1
+check "tailscale Mode 1 only: every mode change stops or starts it" \
+    "$(awk '/> "\$MODE_FILE"/ { w++; if ($0 ~ /ms_tailscale/) ok++; else { getline; if ($0 ~ /ms_tailscale/) ok++ } } END { print w "/" ok }' "$LIB/modeswitch.sh")" "5/5"
+
+# Dec 7 2026: using another device's exit node must never loop or cut the home's internet.
+rm -f "$TSW/xn" "$TSW/ping_ok"
+r=$(ts_run 'BODY_ip=100.64.0.4 api_tailscale_exitnode')
+check "exit node: refused for a device on the home network (its internet comes through here: a loop)" \
+    "$(printf '%s' "$r" | grep -c 'go round in a loop')/$(grep -c 'exit-node=100' "$TSW/calls")" "1/0"
+r=$(ts_run 'BODY_ip=100.64.0.5 api_tailscale_exitnode')
+check "exit node: refused for a device behind this router's own public address" \
+    "$(printf '%s' "$r" | grep -c 'go round in a loop')/$(grep -c 'exit-node=100' "$TSW/calls")" "1/0"
+r=$(ts_run 'BODY_ip=100.64.0.2 api_tailscale_exitnode')
+check "exit node: tried first, undone at once when no internet comes through" \
+    "$(printf '%s' "$r" | grep -c 'No internet came through')/$(tail -n 1 "$TSW/calls")/$([ -f "$TSW/xn" ] && echo on || echo off)" "1/set --exit-node=/off"
+touch "$TSW/ping_ok"
+# Dec 7 2026 (owner's rule): an exit node that did not work for this router is never used by it again
+r=$(ts_run 'BODY_ip=100.64.0.2 api_tailscale_exitnode')
+check "exit node: one that failed its try-out is never used again, even when it would work now" \
+    "$(printf '%s' "$r" | grep -c 'does not use it again')/$(grep -c 'exit-node=100' "$TSW/calls")" "1/0"
+check "exit node: refused ones (behind this router) are never tried later either" "$(cut -d' ' -f1 "$TSW/bad-exit" | tr '\n' ' ')" "100.64.0.4 100.64.0.5 100.64.0.2 "
+check "exit node: the page shows which ones did not work" \
+    "$(ts_run api_tailscale_get | json "' '.join(p['name'] + ':' + str(p['exit_failed']) for p in d['peers'])" 2>&1)" \
+    "laptop:True phone:False pc:True office:True remote:False"
+r=$(ts_run 'BODY_ip=100.64.0.6 api_tailscale_exitnode')
+check "exit node: kept when internet comes through, home network still reachable" \
+    "$(printf '%s' "$r" | json "d['ok']")/$(grep -c -- '--exit-node=100.64.0.6 --exit-node-allow-lan-access=true --advertise-exit-node=false' "$TSW/calls")/$([ -f "$TSW/xn" ] && echo on || echo off)" "True/1/on"
+check "exit node: a made-up address is refused" "$(ts_run 'BODY_ip="100.64.0.2;reboot" api_tailscale_exitnode' | grep -c 'Choose a device')" 1
+rm -f "$TSW/ping_ok"; touch "$TSW/xn"; echo 2 > "$TSW/sleep_max"
+ts_run ts_watch >/dev/null
+check "exit node guard: two missed checks are not enough to give up" "$(cat "$TSW/calls" 2>/dev/null | grep -c 'exit-node=')/$([ -f "$TSW/xn" ] && echo on || echo off)" "0/on"
+echo 5 > "$TSW/sleep_max"
+cp "$TSW/status.txt" "$TSW/status.save"
+sed -i 's/^\(100.64.0.6 .*\)idle; offers exit node;/\1active; exit node;/' "$TSW/status.txt"
+ts_run ts_watch >/dev/null
+cp "$TSW/status.save" "$TSW/status.txt"
+check "exit node guard: 3 missed checks in a row (30 s) go back to the router's own lines" \
+    "$(grep -c '^set --exit-node=$' "$TSW/calls")/$([ -f "$TSW/xn" ] && echo on || echo off)/$(grep -c 'passed no internet' "$TSW/logger")" "1/off/1"
+check "exit node guard: the one it dropped is never used again" "$(grep -c '^100.64.0.6 remote$' "$TSW/bad-exit")" 1
+touch "$TSW/xn" "$TSW/ping_ok"
+ts_run ts_watch >/dev/null
+check "exit node guard: leaves a working exit node alone" "$(cat "$TSW/calls" 2>/dev/null | grep -c 'exit-node=')/$([ -f "$TSW/xn" ] && echo on || echo off)" "0/on"
+rm -f "$TSW/sleep_max"
+check "exit node guard: runs as part of the Tailscale service" "$(grep -c 'tailscale.sh watch' "$PKG/tailscale/tailscale.init")" 1
+
+# ============================================================================================================
 # Website (when this checkout has it): Dec 3 2026, a slow router jammed the whole website. The dashboard shares a
 # waiting request instead of sending it again, and the relay takes at most 3 calls at a time per router.
 # ============================================================================================================
