@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LANTern Bridge</title>
+<style>
+:root{--bg:#0f1214;--panel:#171b1f;--line:#262c32;--text:#e6e9ec;--dim:#8a949e;--accent:#3ecf9a;--bad:#ef6a5e;--warn:#e5b04a;--r:10px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;align-items:center;gap:16px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:17px;margin:0;font-weight:650;letter-spacing:-.01em}
+header .sp{flex:1}
+nav{display:flex;gap:4px}
+nav button{background:none;border:0;color:var(--dim);padding:7px 12px;border-radius:8px;font:inherit;cursor:pointer}
+nav button[aria-selected=true]{background:var(--panel);color:var(--text)}
+main{max-width:1180px;margin:0 auto;padding:20px}
+section[hidden]{display:none}
+button.b,label.b{background:var(--accent);color:#06241a;border:0;border-radius:8px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;display:inline-block}
+button.b.alt,label.b.alt{background:var(--panel);color:var(--text);border:1px solid var(--line)}
+button.b:disabled{opacity:.5;cursor:default}
+input[type=text],input[type=password],input[type=search]{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:8px 10px;font:inherit;min-width:0}
+.pill{font-size:12px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+.pill.ok{color:var(--accent);border-color:#215a47}.pill.pending{color:var(--warn);border-color:#5a4a21}.pill.blocked{color:var(--bad);border-color:#5a2621}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.bar.hot i{background:var(--warn)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-top:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+.card:hover{border-color:#3a434b}
+.thumb{aspect-ratio:16/9;background:#0b0d0f center/cover no-repeat;display:grid;place-items:center;color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+.card .t{padding:10px 12px 2px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .m{padding:0 12px 11px;color:var(--dim);font-size:13px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:16px}
+.panel h2{margin:0 0 10px;font-size:14px;font-weight:650;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.drop{border:1.5px dashed #34404a;border-radius:var(--r);padding:26px;text-align:center;color:var(--dim)}
+.drop.on{border-color:var(--accent);color:var(--text)}
+.q{display:grid;grid-template-columns:1fr 90px;gap:4px 12px;padding:9px 0;border-top:1px solid var(--line);font-size:14px}
+.q small{color:var(--dim)}
+.q .bar{grid-column:1/-1}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{color:var(--dim);font-weight:500;text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+td,th{padding:9px 8px;border-top:1px solid var(--line);vertical-align:middle}
+td input{width:90px}
+.empty{color:var(--dim);padding:40px 0;text-align:center}
+dialog{background:#000;border:1px solid var(--line);border-radius:var(--r);padding:0;max-width:min(96vw,1100px);width:100%;color:var(--text)}
+dialog::backdrop{background:rgba(0,0,0,.7)}
+dialog video,dialog audio,dialog img{display:block;width:100%;max-height:78vh;background:#000}
+dialog .bar2{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;background:var(--panel)}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">LANTern Bridge</h1>
+  <nav role="tablist">
+    <button role="tab" data-t="lib" aria-selected="true">Library</button>
+    <button role="tab" data-t="up">Back up</button>
+    <button role="tab" data-t="adm">Owner</button>
+  </nav>
+  <span class="sp"></span>
+  <span id="meter" class="pill"></span>
+</header>
+
+<main>
+<section id="lib">
+  <div class="row">
+    <input id="find" type="search" placeholder="Search" style="flex:1;min-width:160px">
+    <button class="b alt" data-k="">All</button><button class="b alt" data-k="video">Video</button>
+    <button class="b alt" data-k="audio">Audio</button><button class="b alt" data-k="image">Pictures</button>
+  </div>
+  <div id="grid" class="grid"></div>
+  <div id="none" class="empty" hidden>Nothing here yet. Back some files up from the next tab.</div>
+</section>
+
+<section id="up" hidden>
+  <div class="panel">
+    <h2>This device</h2>
+    <div class="row">
+      <input id="nm" type="text" placeholder="A name for this device" maxlength="40">
+      <span id="state" class="pill">-</span>
+      <span id="quota" style="flex:1;min-width:180px"></span>
+    </div>
+    <div class="bar" style="margin-top:10px"><i id="qbar" style="width:0"></i></div>
+    <p id="why" style="color:var(--dim);margin:10px 0 0"></p>
+  </div>
+  <div class="panel">
+    <div class="drop" id="drop">
+      Drop files or folders here<br><br>
+      <label class="b">Choose files<input id="pf" type="file" multiple hidden></label>
+      <label class="b alt">Choose a folder<input id="pd" type="file" webkitdirectory hidden></label>
+      <p style="margin:14px 0 0;font-size:13px">Thumbnails and lengths are made here, in this browser. The router only stores the files.</p>
+    </div>
+    <div id="queue"></div>
+  </div>
+</section>
+
+<section id="adm" hidden>
+  <div class="panel row">
+    <input id="key" type="password" placeholder="Owner key (lbctl key)" style="flex:1;min-width:200px">
+    <button class="b" id="open">Open</button>
+    <span id="aerr" class="err"></span>
+  </div>
+  <div id="own" hidden>
+    <div class="panel"><h2>The drive</h2><div id="drv"></div></div>
+    <div class="panel">
+      <h2>Devices</h2>
+      <table><thead><tr><th>Name</th><th>State</th><th>Used</th><th>Quota</th><th></th></tr></thead><tbody id="dev"></tbody></table>
+    </div>
+    <div class="panel">
+      <h2>Rules</h2>
+      <div class="row" id="rules"></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<dialog id="dlg"><div id="stage"></div><div class="bar2"><span id="dt"></span><button class="b alt" id="dx">Close</button></div></dialog>
+
+<script>
+"use strict";
+const API = "/cgi-bin/lb";
+const MEDIA = "http://" + location.hostname + ":7990/f/";
+const CHUNK = 8 * 1024 * 1024;
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const store = (k, v) => v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v);
+let me = { id: store("lbId"), token: store("lbToken"), name: store("lbName") || "" };
+let admin = "";   // kept in memory only: a page reload forgets it on purpose
+
+const fmt = b => { const u = ["B","KB","MB","GB","TB"]; let i = 0; b = +b || 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return (i < 2 ? b.toFixed(0) : b.toFixed(1)) + " " + u[i]; };
+const dur = s => { s = Math.round(+s || 0); if (!s) return ""; const h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
+const rnd = n => [...crypto.getRandomValues(new Uint8Array(n))].map(x => x.toString(16).padStart(2, "0")).join("");
+const mediaUrl = (id, p) => MEDIA + encodeURIComponent(id) + "/" + p.split("/").map(encodeURIComponent).join("/");
+
+async function call(op, params = {}, body) {
+  const u = new URL(API, location.origin);
+  u.searchParams.set("op", op);
+  if (me.id) u.searchParams.set("id", me.id);
+  for (const k in params) u.searchParams.set(k, params[k]);
+  // One standard header: uhttpd passes no X-LB-* headers to the CGI.
+  let a = "LB";
+  if (me.token) a += " token=" + me.token;
+  if (admin) a += " admin=" + admin.replace(/\s/g, "");
+  const h = a === "LB" ? {} : { Authorization: a };
+  const r = await fetch(u, { method: body ? "POST" : "GET", headers: h, body, cache: "no-store" });
+  const t = await r.text();
+  let j; try { j = JSON.parse(t); } catch { j = { raw: t }; }
+  return { ok: r.ok, status: r.status, j, t };
+}
+
+/* ---- tabs ---- */
+$$("nav button").forEach(b => b.onclick = () => {
+  $$("nav button").forEach(x => x.setAttribute("aria-selected", x === b));
+  $$("main > section").forEach(s => s.hidden = s.id !== b.dataset.t);
+  if (b.dataset.t === "lib") loadLibrary(); if (b.dataset.t === "up") refreshMe();
+});
+
+/* ---- library ---- */
+let items = [], kind = "";
+async function loadLibrary() {
+  const r = await call("catalog");
+  items = r.t.split("\n").filter(Boolean).map(l => { const c = l.split("\t"); return { id: c[0], dev: c[1], path: c[2], size: +c[3], at: +c[4], kind: c[5], title: c[6], secs: +c[7], thumb: c[8] }; })
+    .sort((a, b) => b.at - a.at);
+  drawLibrary();
+}
+function drawLibrary() {
+  const q = $("#find").value.toLowerCase();
+  const list = items.filter(i => (!kind || i.kind === kind) && (!q || (i.title + " " + i.dev).toLowerCase().includes(q)));
+  $("#none").hidden = list.length > 0;
+  $("#grid").replaceChildren(...list.map(i => {
+    const c = document.createElement("div"); c.className = "card";
+    const t = document.createElement("div"); t.className = "thumb";
+    if (i.thumb) t.style.backgroundImage = "url('" + mediaUrl(i.id, i.thumb) + "')"; else t.textContent = i.kind;
+    const a = document.createElement("div"); a.className = "t"; a.textContent = i.title; a.title = i.title;
+    const m = document.createElement("div"); m.className = "m"; m.textContent = [dur(i.secs), fmt(i.size), i.dev].filter(Boolean).join(" · ");
+    c.append(t, a, m); c.onclick = () => play(i); return c;
+  }));
+}
+$("#find").oninput = drawLibrary;
+$$("[data-k]").forEach(b => b.onclick = () => { kind = b.dataset.k; drawLibrary(); });
+function play(i) {
+  const url = mediaUrl(i.id, i.path);
+  let el;
+  if (i.kind === "video") { el = document.createElement("video"); el.controls = true; el.autoplay = true; }
+  else if (i.kind === "audio") { el = document.createElement("audio"); el.controls = true; el.autoplay = true; }
+  else if (i.kind === "image") el = document.createElement("img");
+  else { window.open(url); return; }
+  el.src = url;
+  $("#stage").replaceChildren(el); $("#dt").textContent = i.title; $("#dlg").showModal();
+}
+$("#dx").onclick = () => $("#dlg").close();
+$("#dlg").onclose = () => $("#stage").replaceChildren();
+
+/* ---- this device ---- */
+async function enrol() {
+  if (!me.id) { me.id = "web-" + rnd(12); store("lbId", me.id); }
+  const name = ($("#nm").value || me.name || "Browser").trim();
+  const r = await call("hello", { name });
+  if (r.ok && r.j.token) { me.token = r.j.token; store("lbToken", me.token); }
+  me.name = name; store("lbName", name);
+  return r;
+}
+async function refreshMe() {
+  $("#nm").value = me.name;
+  if (!me.token) await enrol();
+  let r = await call("status");
+  if (r.status === 404) { me.token = ""; await enrol(); r = await call("status"); }
+  const s = $("#state");
+  if (!r.ok) { s.textContent = "no access"; s.className = "pill blocked"; $("#why").textContent = r.j.error || ""; return; }
+  const d = r.j.device;
+  s.textContent = d.state === "ok" ? "approved" : d.state; s.className = "pill " + d.state;
+  $("#quota").textContent = fmt(d.used) + " of " + fmt(d.quota);
+  const pct = Math.min(100, d.used / d.quota * 100);
+  $("#qbar").style.width = pct + "%"; $("#qbar").parentElement.className = "bar" + (pct > 90 ? " hot" : "");
+  $("#why").textContent = d.state === "pending" ? "The owner of this router has to approve this device before it can store anything." :
+    d.state === "blocked" ? "This device was blocked by the owner." : "Room left right now: " + fmt(r.j.room);
+  $("#meter").textContent = fmt(r.j.bridge.free) + " free";
+  $("#title").textContent = r.j.bridge.name;
+}
+$("#nm").onchange = () => enrol().then(refreshMe);
+
+/* ---- uploading ---- */
+const drop = $("#drop");
+["dragenter", "dragover"].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add("on"); }));
+["dragleave", "drop"].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove("on"); }));
+drop.addEventListener("drop", async ev => {
+  const out = [];
+  const walk = async (en, base) => {
+    if (en.isFile) await new Promise(res => en.file(f => { out.push([f, base + f.name]); res(); }));
+    else { const rd = en.createReader(); let all = [], b; do { b = await new Promise(res => rd.readEntries(res)); all = all.concat([...b]); } while (b.length); for (const c of all) await walk(c, base + en.name + "/"); }
+  };
+  for (const it of ev.dataTransfer.items) { const en = it.webkitGetAsEntry && it.webkitGetAsEntry(); if (en) await walk(en, ""); }
+  enqueue(out);
+});
+$("#pf").onchange = e => { enqueue([...e.target.files].map(f => [f, f.name])); e.target.value = ""; };
+$("#pd").onchange = e => { enqueue([...e.target.files].map(f => [f, f.webkitRelativePath || f.name])); e.target.value = ""; };
+
+const safe = p => p.split("/").map(s => s.replace(/[\\:*?"<>|#%\u0000-\u001f]/g, "_").replace(/^\.+/, "_")).slice(0, 7).join("/").slice(0, 230);
+const kindOf = f => /^video\//.test(f.type) || /\.(mkv|avi|ts|mov|m4v)$/i.test(f.name) ? "video" : /^audio\//.test(f.type) || /\.(flac|opus|m4a)$/i.test(f.name) ? "audio" : /^image\//.test(f.type) ? "image" : "file";
+
+let busy = false; const pending = [];
+function enqueue(list) { for (const [f, p] of list) { if (f.name.startsWith(".")) continue; const row = addRow(f.name); pending.push({ f, p: safe(p), row }); } pump(); }
+function addRow(name) {
+  const d = document.createElement("div"); d.className = "q";
+  d.innerHTML = "<span></span><small>waiting</small><div class=bar><i style=width:0></i></div>"; d.firstChild.textContent = name;
+  $("#queue").prepend(d); return d;
+}
+async function pump() {
+  if (busy) return; busy = true;
+  while (pending.length) {
+    const j = pending.shift(), st = $("small", j.row), bar = $("i", j.row);
+    try { await backUp(j, v => { bar.style.width = (v * 100).toFixed(1) + "%"; st.textContent = Math.round(v * 100) + "%"; }); st.textContent = "done"; bar.style.width = "100%"; }
+    catch (e) { st.textContent = String(e.message || e); st.className = "err"; }
+    await refreshMe();
+  }
+  busy = false;
+}
+async function backUp({ f, p }, progress) {
+  const k = kindOf(f);
+  let meta = { secs: 0, thumb: "" };
+  if (k === "video" || k === "image") meta = await look(f, k);       // the client does the looking
+  await send(f, p, progress, 0, meta.blob ? 0.98 : 1);
+  let thumb = "";
+  if (meta.blob) { thumb = "_t/" + p + ".jpg"; await send(meta.blob, thumb, () => {}, 0, 1); }
+  const r = await call("commit", { path: p, kind: k, title: f.name.replace(/\.[^.]+$/, ""), secs: Math.round(meta.secs), thumb });
+  if (!r.ok) throw new Error(r.j.error || "could not list it");
+}
+async function send(blob, path, progress, _a, scale) {
+  let r = await call("size", { path });
+  if (!r.ok) throw new Error(r.j.error || ("HTTP " + r.status));
+  let off = r.j.size;
+  if (off > blob.size) off = 0;   // what is there is longer than this file: start over
+  if (off === blob.size) { progress(scale); return; }   // already there in full
+  while (off < blob.size) {
+    r = await call("put", { path, offset: off }, blob.slice(off, off + CHUNK));
+    if (r.status === 409) { off = r.j.size; continue; }
+    if (!r.ok) throw new Error(r.status === 413 ? "over this device's quota" : (r.j.error || ("HTTP " + r.status)));
+    off = r.j.size; progress(off / blob.size * scale);
+  }
+}
+// Picture and length, made on this device with its own decoder.
+function look(f, k) {
+  return new Promise(res => {
+    const url = URL.createObjectURL(f), done = o => { URL.revokeObjectURL(url); res(o); };
+    const el = document.createElement(k === "video" ? "video" : "img");
+    const snap = (w, h, secs) => { const c = document.createElement("canvas"), s = Math.min(1, 480 / w); c.width = w * s; c.height = h * s; c.getContext("2d").drawImage(el, 0, 0, c.width, c.height); c.toBlob(b => done({ blob: b, secs }), "image/jpeg", .72); };
+    setTimeout(() => done({ secs: 0 }), 15000);
+    if (k === "image") { el.onload = () => snap(el.naturalWidth, el.naturalHeight, 0); el.onerror = () => done({ secs: 0 }); el.src = url; return; }
+    el.muted = true; el.preload = "metadata";
+    el.onloadedmetadata = () => { el.currentTime = Math.min(el.duration * .1 || 1, 30); };
+    el.onseeked = () => snap(el.videoWidth, el.videoHeight, el.duration);
+    el.onerror = () => done({ secs: 0 });
+    el.src = url;
+  });
+}
+
+/* ---- the owner ---- */
+$("#open").onclick = async () => {
+  admin = $("#key").value; $("#aerr").textContent = "";
+  const r = await call("devices");
+  if (!r.ok) { admin = ""; $("#aerr").textContent = r.j.error || "failed"; return; }
+  $("#own").hidden = false; drawOwner(r.j);
+};
+async function drawOwner(devs) {
+  const s = (await call("settings")).j;
+  $("#drv").innerHTML = "";
+  $("#drv").append(Object.assign(document.createElement("div"), { textContent: fmt(s.free) + " free of " + fmt(s.size) + ", " + fmt(s.used) + " stored here" }));
+  const rules = $("#rules"); rules.replaceChildren();
+  [["Default per device", "DEFAULT_QUOTA", fmt(s.defaultQuota).replace(" ", "")],
+   ["Everyone together (0 = drive)", "TOTAL_CAP", s.totalCap ? fmt(s.totalCap).replace(" ", "") : "0"],
+   ["Keep free (MB)", "RESERVE_MB", Math.round(s.reserve / 1048576)]].forEach(([l, k, v]) => {
+    const w = document.createElement("label"); w.textContent = l + " "; const i = document.createElement("input"); i.type = "text"; i.value = v; i.size = 8;
+    i.onchange = async () => { const r = await call("set", { key: k, value: i.value }); if (!r.ok) alert(r.j.error); };
+    w.append(i); rules.append(w);
+  });
+  const au = document.createElement("label"); const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !!+s.autoApprove;
+  cb.onchange = () => call("set", { key: "AUTO_APPROVE", value: cb.checked ? 1 : 0 });
+  au.append(cb, " Store files from new devices without asking"); rules.append(au);
+  $("#dev").replaceChildren(...devs.map(d => {
+    const tr = document.createElement("tr");
+    const q = Object.assign(document.createElement("input"), { type: "text", value: fmt(d.quota).replace(" ", "") });
+    const btn = (t, f, alt) => { const b = document.createElement("button"); b.className = "b" + (alt ? " alt" : ""); b.textContent = t; b.onclick = f; return b; };
+    const sp = document.createElement("span"); sp.className = "pill " + d.state; sp.textContent = d.state === "ok" ? "approved" : d.state;
+    const tds = [d.name, sp, fmt(d.used), q].map(x => { const td = document.createElement("td"); td.append(x); return td; });
+    const last = document.createElement("td");
+    q.onchange = async () => { const r = await call("quota", { id: d.id, quota: q.value }); if (!r.ok) alert(r.j.error); };
+    last.append(btn(d.state === "ok" ? "Block" : "Approve", async () => { const r = await call(d.state === "ok" ? "block" : "approve", { id: d.id }); if (!r.ok) alert(r.j.error); drawOwner((await call("devices")).j); }, d.state === "ok"), " ",
+      btn("Forget", async () => { if (confirm("Forget " + d.name + " and delete everything it stored?")) { await call("forget", { id: d.id, files: 1 }); drawOwner((await call("devices")).j); } }, true));
+    tr.append(...tds, last); return tr;
+  }));
+  if (!devs.length) $("#dev").innerHTML = "<tr><td colspan=5 class=empty>No devices have said hello yet.</td></tr>";
+}
+
+/* ---- start ---- */
+(async () => {
+  try { const r = await call("info"); if (r.ok) { $("#title").textContent = r.j.name; $("#meter").textContent = fmt(r.j.free) + " free"; document.title = r.j.name; } } catch {}
+  loadLibrary();
+})();
+</script>
+</body>
+</html>

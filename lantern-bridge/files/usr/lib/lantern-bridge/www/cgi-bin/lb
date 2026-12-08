@@ -1,0 +1,208 @@
+#!/bin/sh
+# The whole HTTP API, one CGI script run by uhttpd. ?op= picks the action.
+#
+#   no key     hello  status-of-the-bridge
+#   device     status size put del commit catalog
+#   admin      devices approve block quota forget settings set
+#
+# A device proves itself with the token the router gave it the first time it
+# said hello ("Authorization: LB token=..."). Admin calls carry the key from
+# /etc/lantern-bridge/admin.key ("Authorization: LB admin=..."). LANTern device ids are
+# self-declared, so they are never what authenticates anyone.
+
+. "${LB_LIB:-/usr/lib/lantern-bridge/lb.sh}"
+trap unlock_all EXIT
+
+reply() { # status-line json
+	printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' "$1" "$2"
+	exit 0
+}
+fail() { reply "$1" "{\"error\":\"$2\"}"; }
+ok() { reply "200 OK" "$1"; }
+
+OP=$(q op)
+
+# uhttpd hands a CGI only the standard headers: X-LB-Token / X-LB-Admin never
+# arrive (found on a real router, Dec 8 2026). So both travel in one standard
+# header, "Authorization: LB token=<token> admin=<key>" (either part may be
+# missing). X-LB-* still count where a server does pass them.
+set -f
+for _a in $HTTP_AUTHORIZATION; do
+	case $_a in
+		token=*) HTTP_X_LB_TOKEN=${_a#token=};;
+		admin=*) HTTP_X_LB_ADMIN=${_a#admin=};;
+	esac
+done
+set +f
+
+# ---- who is asking ---------------------------------------------------------
+admin_only() {
+	_k=$(cat "$LB_CONF/admin.key" 2>/dev/null)
+	if [ -z "$_k" ] || [ "$HTTP_X_LB_ADMIN" != "$_k" ]; then
+		sleep 1   # a guess costs a second; uhttpd runs only a few of these at once
+		fail "403 Forbidden" "admin key needed"
+	fi
+}
+
+ID=$(q id)
+device_only() { # [ok] - with "ok" the device must be approved
+	valid_id "$ID" || fail "400 Bad Request" "bad id"
+	dev_load "$ID" || fail "404 Not Found" "unknown device, say hello first"
+	[ -n "$HTTP_X_LB_TOKEN" ] && [ "$(hash_of "$HTTP_X_LB_TOKEN")" = "$d_th" ] || { sleep 1; fail "403 Forbidden" "wrong token"; }
+	[ "$d_state" = blocked ] && fail "403 Forbidden" "this device is blocked"
+	if [ "$1" = ok ] && [ "$d_state" != ok ]; then
+		fail "403 Forbidden" "waiting for the router's owner to approve this device"
+	fi
+	seen "$ID"
+}
+
+# ---- no key needed ---------------------------------------------------------
+case $OP in
+hello)
+	valid_id "$ID" || fail "400 Bad Request" "bad id"
+	if dev_load "$ID"; then
+		seen "$ID"
+		# Same device again. The token is never repeated; whoever lost it asks
+		# the owner for a reset.
+		ok "{\"state\":\"$d_state\",\"name\":\"$d_name\",\"addr\":\"$REMOTE_ADDR\",\"port\":${REMOTE_PORT:-0},\"enrolled\":false}"
+	fi
+	[ "$(ls "$ROOT/state/dev" 2>/dev/null | wc -l)" -lt "$MAX_DEVICES" ] || fail "507 Insufficient Storage" "too many devices"
+	tok=$(rand_hex 24)
+	d_name=$(clean_text "$(q name)" 40); [ -n "$d_name" ] || d_name="Device"
+	d_state=pending; [ "$AUTO_APPROVE" = 1 ] && d_state=ok
+	d_quota=0; d_th=$(hash_of "$tok"); d_first=$(now)
+	dev_save "$ID" || fail "500 Internal Server Error" "cannot write (is the USB drive mounted?)"
+	seen "$ID"
+	ok "{\"state\":\"$d_state\",\"name\":\"$d_name\",\"token\":\"$tok\",\"addr\":\"$REMOTE_ADDR\",\"port\":${REMOTE_PORT:-0},\"enrolled\":true}"
+	;;
+info)
+	ok "$(summary_json)"
+	;;
+catalog)
+	# Plain text: the page reads it as it is.
+	printf 'Status: 200 OK\r\nContent-Type: text/tab-separated-values; charset=utf-8\r\nCache-Control: no-cache\r\n\r\n'
+	cat "$(CATALOG)" 2>/dev/null
+	exit 0
+	;;
+esac
+
+# ---- a device --------------------------------------------------------------
+case $OP in
+status)
+	device_only
+	ok "{\"device\":$(dev_json "$ID"),\"room\":$(room_for "$ID"),\"bridge\":$(summary_json)}"
+	;;
+size)
+	device_only ok
+	rel=$(q path); valid_path "$rel" || fail "400 Bad Request" "bad path"
+	f="$ROOT/pub/f/$ID/$rel"
+	s=$(fsize "$f")
+	ok "{\"size\":$s}"
+	;;
+put)
+	device_only ok
+	rel=$(q path); valid_path "$rel" || fail "400 Bad Request" "bad path"
+	off=$(q offset); [ -n "$off" ] || off=0; is_num "$off" || fail "400 Bad Request" "bad offset"
+	len=${CONTENT_LENGTH:-0}; is_num "$len" || fail "400 Bad Request" "no length"
+	[ "$len" -gt 0 ] && [ "$len" -le "$MAX_CHUNK" ] || fail "400 Bad Request" "chunk must be 1 to $MAX_CHUNK bytes"
+	lock "$ID" || fail "503 Service Unavailable" "busy, try again"
+	f="$ROOT/pub/f/$ID/$rel"
+	cur=$(fsize "$f")
+	if [ "$off" -eq 0 ] && [ "$cur" -gt 0 ]; then
+		# Starting over replaces the old copy, and gives its space back first.
+		rm -f "$f"; set_used "$ID" $(( $(used_of "$ID") - cur )); cur=0
+	fi
+	[ "$off" -eq "$cur" ] || reply "409 Conflict" "{\"error\":\"resume at $cur\",\"size\":$cur}"
+	# Said before a byte is read, so a refused upload costs nothing.
+	room=$(room_for "$ID")
+	if [ "$len" -gt "$room" ]; then
+		reply "413 Request Entity Too Large" "{\"error\":\"over quota\",\"room\":$room}"
+	fi
+	mkdir -p "${f%/*}" || fail "500 Internal Server Error" "cannot write"
+	# The body is read by a child whose pid is kept in the lock. A client that
+	# vanishes mid-chunk leaves uhttpd waiting for the rest for minutes (seen on
+	# a real router, Dec 8 2026), so the device's next request ends a read that
+	# has stopped growing (see lock in lb.sh), and so does uhttpd's own timeout
+	# (TERM). Either way this file is then cut back to where the chunk began.
+	# The body goes to the reader on fd 3: a background command gets /dev/null as
+	# its stdin, and in BusyBox ash even "<&0" then means /dev/null (every upload
+	# came back "short body" on the router, while the PC's shell passed).
+	exec 3<&0
+	head -c "$len" <&3 >> "$f" &
+	_hp=$!
+	echo "$_hp" > "$ROOT/state/lock.$ID/child"; echo "$f" > "$ROOT/state/lock.$ID/file"
+	trap 'kill $_hp 2>/dev/null' TERM HUP INT
+	wait $_hp
+	trap - TERM HUP INT
+	new=$(fsize "$f")
+	if [ $((new - cur)) -ne "$len" ]; then
+		# The connection broke mid-chunk. Cut the file back so it can resume.
+		dd if=/dev/null of="$f" bs=1 seek="$cur" count=0 2>/dev/null
+		set_used "$ID" "$(( $(used_of "$ID") ))"
+		reply "400 Bad Request" "{\"error\":\"short body\",\"size\":$cur}"
+	fi
+	set_used "$ID" $(( $(used_of "$ID") + len ))
+	ok "{\"size\":$new}"
+	;;
+del)
+	device_only ok
+	rel=$(q path); valid_path "$rel" || fail "400 Bad Request" "bad path"
+	lock "$ID" || fail "503 Service Unavailable" "busy, try again"
+	f="$ROOT/pub/f/$ID/$rel"
+	if [ -f "$f" ]; then
+		s=$(fsize "$f"); rm -f "$f"
+		set_used "$ID" $(( $(used_of "$ID") - s ))
+	fi
+	catalog_drop "$ID" "$rel"
+	ok "{\"deleted\":true}"
+	;;
+commit)
+	# The client says a finished upload is worth listing, and what it is.
+	device_only ok
+	rel=$(q path); valid_path "$rel" || fail "400 Bad Request" "bad path"
+	f="$ROOT/pub/f/$ID/$rel"
+	[ -f "$f" ] || fail "404 Not Found" "nothing uploaded there"
+	kind=$(q kind); case $kind in video|audio|image|file) ;; *) kind=file;; esac
+	title=$(clean_text "$(q title)" 200 | tr -d '\t'); [ -n "$title" ] || title=${rel##*/}
+	secs=$(q secs); is_num "$secs" || secs=0
+	thumb=$(q thumb); [ -n "$thumb" ] && ! valid_path "$thumb" && thumb=
+	lock catalog || fail "503 Service Unavailable" "busy, try again"
+	catalog_drop "$ID" "$rel"
+	mkdir -p "$ROOT/state"
+	printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+		"$ID" "$d_name" "$rel" "$(fsize "$f")" "$(now)" "$kind" "$title" "$secs" "$thumb" >> "$(CATALOG)"
+	ok "{\"listed\":true}"
+	;;
+esac
+
+# ---- the owner -------------------------------------------------------------
+admin_only
+case $OP in
+devices)  ok "$(devices_json)";;
+settings) ok "$(summary_json)";;
+approve)
+	q_=$(q quota); [ -n "$q_" ] && { q_=$(parse_size "$q_") || fail "400 Bad Request" "bad size"; }
+	act_approve "$ID" "$q_" || fail "404 Not Found" "no such device"
+	ok "$(dev_json "$ID")";;
+block)   act_block "$ID" || fail "404 Not Found" "no such device"; ok "$(dev_json "$ID")";;
+quota)
+	q_=$(parse_size "$(q quota)") || fail "400 Bad Request" "bad size"
+	act_quota "$ID" "$q_" || fail "404 Not Found" "no such device"
+	ok "$(dev_json "$ID")";;
+forget)
+	f_=; [ "$(q files)" = 1 ] && f_=files
+	act_forget "$ID" "$f_" || fail "400 Bad Request" "bad id"
+	ok "{\"forgotten\":true}";;
+set)
+	k_=$(q key); v_=$(q value)
+	case $k_ in
+		DEFAULT_QUOTA|TOTAL_CAP) v_=$(parse_size "$v_") || fail "400 Bad Request" "bad size";;
+		RESERVE_MB|MAX_DEVICES) is_num "$v_" || fail "400 Bad Request" "bad number";;
+		AUTO_APPROVE) case $v_ in 0|1) ;; *) fail "400 Bad Request" "0 or 1";; esac;;
+		NAME) ;;
+		*) fail "400 Bad Request" "unknown setting";;
+	esac
+	set_conf "$k_" "$v_" || fail "500 Internal Server Error" "cannot save"
+	ok "$(summary_json)";;
+*) fail "404 Not Found" "unknown op";;
+esac
