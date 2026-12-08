@@ -712,6 +712,14 @@ function fmtMbps(v) { return (v === null || v === undefined) ? 'not measured' : 
 
 function lineTitle(w) { return w.label || w.isp || w.iface.toUpperCase(); }
 
+// A line that kept dropping is up but held back (lib/linehold.sh): new connections use the steady line until it
+// has stayed up for the hold time. Shown instead of mwan3's own word for it, which says "offline" meanwhile.
+function holdBadge(sec) {
+  var m = Math.max(1, Math.ceil(sec / 60));
+  return ' <span class="badge warn" title="This line came back but kept dropping, so new connections stay on the steady line until it has stayed up for a while.">' +
+    'Up, held back ' + m + ' more min</span>';
+}
+
 function renderSite(d) {
   var el = $('#dash-site');
   if (!el) return;
@@ -727,8 +735,9 @@ function renderSite(d) {
         '<div class="wan-prio">' + esc(w.priority || '-') + '</div>' +
         '<div class="wan-main"><div class="wan-name">' + esc(lineTitle(w)) +
           (w.active ? ' <span class="badge ok">Carrying traffic</span>' : '') +
+          (w.hold_s > 0 ? holdBadge(w.hold_s) :
           ' <span class="badge ' + (up ? 'ok' : (w.connected ? 'warn' : 'danger')) + '">' +
-            esc(w.connected ? w.tracker : 'not connected') + '</span></div>' +
+            esc(w.connected ? w.tracker : 'not connected') + '</span>') + '</div>' +
           '<div class="wan-meta"><span>' + esc(w.iface.toUpperCase()) + ' &middot; port ' + esc(w.device) + '</span>' +
           (w.isp ? '<span>' + esc(w.isp) + '</span>' : '') +
           (w.public_ip ? '<span>' + esc(w.public_ip) + '</span>' : '') +
@@ -832,7 +841,7 @@ function renderStatusInto(s) {
         '<div class="wan-main"><div class="wan-name">' + esc(x.name.toUpperCase()) +
           (x.label ? ' &middot; ' + esc(x.label) : '') +
           (x.active ? ' <span class="badge ok">Carrying traffic</span>' : '') +
-          ' <span class="badge ' + (up ? 'ok' : 'danger') + '">' + esc(x.tracker) + '</span>' +
+          (x.hold_s > 0 ? holdBadge(x.hold_s) : ' <span class="badge ' + (up ? 'ok' : 'danger') + '">' + esc(x.tracker) + '</span>') +
           '</div><div class="wan-meta">' +
           '<span>' + esc(x.device) + '</span>' +
           '<span>' + esc(x.address || 'no address') + '</span>' +

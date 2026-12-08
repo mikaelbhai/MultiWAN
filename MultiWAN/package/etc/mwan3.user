@@ -15,6 +15,15 @@
 # INTERFACE here is wan1/wan2/wan3 — mwan3's logical name, not the physical
 # device — matching how the rest of this project already refers to uplinks.
 
+# A line that keeps dropping is held back until it stays up (linehold.sh). First, before anything that may exit:
+# it must run on every event, and here mwan3's lock is already held. Answers 10 when the line it got back is held.
+LH_HELD=0
+case "$INTERFACE" in
+    wan1|wan2|wan3)
+        sh /usr/lib/mwadmin/linehold.sh event "$ACTION" "$INTERFACE"
+        [ $? = 10 ] && LH_HELD=1 ;;
+esac
+
 [ -x /usr/lib/mwadmin/send_alert.sh ] || exit 0
 . /usr/lib/mwadmin/common.sh
 
@@ -100,7 +109,8 @@ case "$ACTION" in
         # "it's back" is worth a message on its own, since it means priority
         # traffic has returned to the fast/primary line. Not sent for
         # WAN2/WAN3 recovering; that's expected backup behaviour, not news.
-        if [ "$INTERFACE" = "wan1" ] && [ "$(uget_d mwadmin.alerts.alert_wan1_down 1)" = "1" ]; then
+        # (not while the line is held: it carries nothing yet, and a flapping line would send one every drop)
+        if [ "$INTERFACE" = "wan1" ] && [ "$LH_HELD" = 0 ] && [ "$(uget_d mwadmin.alerts.alert_wan1_down 1)" = "1" ]; then
             ( /usr/lib/mwadmin/send_alert.sh \
                 "wan1 is back" \
                 "wan1 has regained tracking connectivity. Traffic will fail back to it automatically." \

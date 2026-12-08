@@ -182,7 +182,12 @@ api_status() {
         local is_active=0 a2
         for a2 in $active_list; do [ "$a2" = "$i" ] && is_active=1; done
 
-        printf '{%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s}' \
+        # held back after repeated drops (linehold.sh): mwan3 says "offline" for it, the tracker says it is up
+        local hold; hold=$(sh /usr/lib/mwadmin/linehold.sh left "$i" 2>/dev/null)
+        case "$hold" in ''|*[!0-9]*) hold=0 ;; esac
+
+        printf '{%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s}' \
+            "$(jnum hold_s "$hold")" \
             "$(jstr name "$i")" \
             "$(jstr label "$(site_label "$i")")" \
             "$(jnum priority "$(site_priority "$i")")" \

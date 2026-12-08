@@ -419,6 +419,106 @@ check "tailscale: runs from the router's flash first, then the USB drive" \
 check "tailscale: one copy of the program and a link (fits the flash)" "$(grep -c 'ln -s tailscaled "$1/tailscale"' "$PKG/tailscale/tailscale.init")" 1
 
 # ============================================================================================================
+# Dec 8 2026: the fast line (wan1 on 67.1) dropped about 250 times a day. mwan3 took it back after 3 good seconds
+# each time, so new connections kept landing on a line that died again moments later. lib/linehold.sh holds a line
+# back after 2 or more drops in 30 minutes (1 min, doubling per drop, at most 30 min), never while no other line is
+# up, and releases it at once when the other lines go down.
+# ============================================================================================================
+LW=$W/lh; mkdir -p "$LW/bin" "$LW/track/wan1" "$LW/track/wan2" "$LW/state"
+printf '#!/bin/bash\nexit 0\n' > "$LW/bin/flock"
+cat > "$LW/bin/sleep" <<'EOF'
+#!/bin/bash
+# each tick moves the clock 5 s; after tick N (file tracker_at) the tracker says online
+n=$(cat "$LW/ticks" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$LW/ticks"
+echo $(( $(cat "$LW/now") + 5 )) > "$LW/now"
+[ -f "$LW/tracker_at" ] && [ "$n" -ge "$(cat "$LW/tracker_at")" ] && echo online > "$LW/track/wan1/STATUS"
+[ $n -le 50 ]
+EOF
+chmod +x "$LW/bin/"*
+export LW
+cat > "$LW/prelude.sh" <<'EOF'
+LH_DIR=$LW/dir LH_TRACK=$LW/track LH_STATE=$LW/state
+. "$LIB/linehold.sh"
+lh_now() { cat "$LW/now"; }
+lh_policies() { echo policies >> "$LW/calls"; }
+lh_spawn() { echo "spawn $1" >> "$LW/calls"; }
+lh_event() { echo "event $2" >> "$LW/calls"; }
+lh_lock() { echo lock >> "$LW/calls"; }
+lh_unlock() { echo unlock >> "$LW/calls"; }
+EOF
+export LIB
+lh() { PATH="$LW/bin:$PATH" bash -c ". \"\$LW/prelude.sh\"; $1" 2>&1; }
+lh_reset() {
+    rm -rf "$LW/dir" "$LW/calls" "$LW/ticks" "$LW/tracker_at"
+    echo 100000 > "$LW/now"
+    echo online > "$LW/state/wan1"; echo online > "$LW/state/wan2"
+    echo online > "$LW/track/wan1/STATUS"; echo online > "$LW/track/wan2/STATUS"
+}
+lh_drop() { lh "lh_on_disconnected wan1"; echo offline > "$LW/state/wan1"; echo $(( $(cat "$LW/now") + ${1:-20} )) > "$LW/now"; }
+lh_back() { echo online > "$LW/state/wan1"; lh "lh_on_connected wan1; echo rc=\$?"; }
+
+lh_reset
+lh_drop
+check "line hold: the first drop is not held" "$(lh_back)/$(cat "$LW/state/wan1")" "rc=0/online"
+lh_drop
+check "line hold: the second drop in 30 min holds the line for 1 min" \
+    "$(lh_back | tail -n1)/$(cat "$LW/state/wan1")/$(lh 'lh_left wan1')/$(grep -c 'spawn wan1' "$LW/calls")" "rc=10/offline/60/1"
+lh_drop
+lh_back >/dev/null
+check "line hold: each further drop doubles it" "$(lh 'lh_left wan1')" 120
+check "line hold: capped at 30 min" "$(lh 'lh_hold_for 3')/$(lh 'lh_hold_for 6')/$(lh 'lh_hold_for 40')" "120/960/1800"
+echo $(( $(cat "$LW/now") + 1900 )) > "$LW/now"
+lh_drop
+check "line hold: drops older than 30 min do not count" "$(lh_back)/$(cat "$LW/state/wan1")" "rc=0/online"
+
+lh_reset; lh_drop; lh_drop
+echo offline > "$LW/state/wan2"
+check "line hold: never held while no other line is up" "$(lh_back | tail -n1)/$(cat "$LW/state/wan1")/$([ -f "$LW/dir/wan1.until" ] && echo held || echo free)" "rc=0/online/free"
+
+lh_reset; lh_drop; lh_drop; lh_back >/dev/null
+echo offline > "$LW/state/wan2"; echo offline > "$LW/track/wan2/STATUS"
+lh "lh_on_disconnected wan2"
+check "line hold: a held line is let go at once when the other line goes down" \
+    "$(cat "$LW/state/wan1")/$([ -f "$LW/dir/wan1.until" ] && echo held || echo free)/$(tail -n1 "$LW/calls")" "online/free/policies"
+
+lh_reset; lh_drop; lh_drop; lh_back >/dev/null
+echo online > "$LW/state/wan1"   # mwan3 set it again from its tracker (ifup, restart)
+check "line hold: kept when mwan3 sets the line up again" "$(lh 'lh_on_ifup wan1; echo rc=$?')/$(cat "$LW/state/wan1")" "rc=10/offline"
+
+lh_reset; lh_drop; lh_drop; lh_back >/dev/null
+check "line hold: a drop while held ends that hold (the next one is longer)" \
+    "$(lh_drop; [ -f "$LW/dir/wan1.until" ] && echo held || echo free)/$(lh_back | tail -n1)/$(lh 'lh_left wan1')" "free/rc=10/120"
+
+lh_reset; lh_drop; lh_drop; lh_back >/dev/null; : > "$LW/calls"
+lh "lh_watch wan1" >/dev/null
+check "line hold: released when the time is up (under mwan3's lock)" \
+    "$(cat "$LW/state/wan1")/$([ -f "$LW/dir/wan1.until" ] && echo held || echo free)/$(tr '\n' ' ' < "$LW/calls" | cut -c1-20)" "online/free/lock policies unlock"
+check "line hold: about the hold time, not longer" "$(cat "$LW/ticks")" 12
+
+lh_reset; lh_drop; lh_drop; lh_back >/dev/null
+echo disconnecting > "$LW/track/wan1/STATUS"; echo 15 > "$LW/tracker_at"
+lh "lh_watch wan1" >/dev/null
+check "line hold: a tracker that only wavers (disconnecting) does not leave the line held for good" \
+    "$(cat "$LW/state/wan1")/$([ -f "$LW/dir/wan1.until" ] && echo held || echo free)/$(cat "$LW/ticks")" "online/free/15"
+
+lh_reset; lh_drop; lh_drop; lh_back >/dev/null
+rm -f "$LW/track/wan1/STATUS"
+lh "lh_watch wan1" >/dev/null
+check "line hold: the watcher stops when mwan3 stops" "$([ -f "$LW/dir/wan1.until" ] && echo held || echo free)/$(cat "$LW/ticks")" "free/1"
+mkdir -p "$LW/track/wan1"
+
+check "line hold: off when switched off" \
+    "$(lh_reset; lh_drop; lh_drop; echo 'mwadmin.linehold.enabled=0' >> "$W/uci.txt"; lh_back)" "rc=0"
+sed -i '/mwadmin.linehold.enabled/d' "$W/uci.txt"
+
+check "line hold: mwan3.user asks it before anything that may exit" \
+    "$(awk '/linehold.sh event/ && !a { a = NR } /exit 0/ && !e { e = NR } END { print (a && a < e) ? "first" : "too late" }' "$PKG/etc/mwan3.user")" first
+check "line hold: no 'wan1 is back' message while the line is held" \
+    "$(grep -c '"wan1" \] && \[ "$LH_HELD" = 0 \]' "$PKG/etc/mwan3.user")" 1
+check "line hold: the dashboard sees it (status and line list)" \
+    "$(grep -c 'jnum hold_s' "$LIB/api.sh")/$(grep -c 'jnum hold_s' "$LIB/site.sh")/$(grep -c 'hold_s > 0 ? holdBadge' "$PKG/www/app.js")" "1/1/2"
+
+# ============================================================================================================
 # Website (when this checkout has it): Dec 3 2026, a slow router jammed the whole website. The dashboard shares a
 # waiting request instead of sending it again, and the relay takes at most 3 calls at a time per router.
 # ============================================================================================================

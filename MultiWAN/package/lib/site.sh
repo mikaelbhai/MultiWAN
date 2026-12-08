@@ -432,7 +432,11 @@ api_site_get() {
         first=0
         local mk dc; mk=$(site_line_mark "$i"); dc=0
         [ -n "$mk" ] && dc=$(printf '%s\n' "$devmap" | sed -n "s/^$mk //p" | head -n1)
-        body="$body$(printf '{%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s}' \
+        # Seconds this line is held back after dropping again and again (lib/linehold.sh), 0 when not held.
+        local hold; hold=$(sh /usr/lib/mwadmin/linehold.sh left "$i" 2>/dev/null)
+        case "$hold" in ''|*[!0-9]*) hold=0 ;; esac
+        body="$body$(printf '{%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s}' \
+            "$(jnum hold_s "$hold")" \
             "$(jstr iface "$i")" \
             "$(jstr device "$dev")" \
             "$(jstr label "$name")" \
