@@ -37,9 +37,23 @@ lh_policies() {
 }
 # mwan3's lock, as its own hotplug script takes it (only the background release needs it: /etc/mwan3.user already
 # runs inside it, and taking it there would wait forever)
-lh_lock() { exec 1000>/var/lock/procd_mwan3.lock; flock 1000; }
+# Never waits forever (Dec 9 2026, 67.1 trial): a watcher started from a shell that held this lock inherited it, then
+# waited for it itself. The line stayed held, and its waiting flock, orphaned, kept mwan3's lock, so mwan3 could not
+# switch lines any more. Now the lock is tried once a second, and after LH_LOCK_TRIES (60) the release goes ahead.
+lh_lock() {
+    local n=0
+    exec 1000>"${LH_LOCKF:-/var/lock/procd_mwan3.lock}"
+    until flock -n 1000; do
+        n=$((n + 1))
+        [ "$n" -ge "${LH_LOCK_TRIES:-60}" ] && { lh_log "mwan3 lock still busy after $n s, going ahead"; return 0; }
+        sleep 1
+    done
+}
 lh_unlock() { exec 1000>&-; }
-lh_spawn() { setsid sh /usr/lib/mwadmin/linehold.sh watch "$1" </dev/null >/dev/null 2>&1 & }
+# the watcher keeps none of the caller's open files (above all no lock it may hold)
+lh_spawn() {
+    setsid sh /usr/lib/mwadmin/linehold.sh watch "$1" </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 1000>&- &
+}
 
 lh_tracker() { cat "$LH_TRACK/$1/STATUS" 2>/dev/null; }
 lh_state() { cat "$LH_STATE/$1" 2>/dev/null; }

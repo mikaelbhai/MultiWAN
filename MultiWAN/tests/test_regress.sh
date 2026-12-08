@@ -511,6 +511,18 @@ check "line hold: off when switched off" \
     "$(lh_reset; lh_drop; lh_drop; echo 'mwadmin.linehold.enabled=0' >> "$W/uci.txt"; lh_back)" "rc=0"
 sed -i '/mwadmin.linehold.enabled/d' "$W/uci.txt"
 
+# Dec 9 2026, 67.1 trial: a watcher inherited a held mwan3 lock and waited for it itself; its orphaned flock then kept
+# mwan3's lock, so mwan3 could no longer switch lines. The lock is now tried, never waited on forever, and the watcher
+# is started without the caller's open files.
+printf '#!/bin/bash\n[ "$1" = -n ] && exit 1\nexit 0\n' > "$LW/bin/flock"
+check "line hold: never waits forever for mwan3's lock" \
+    "$(rm -f "$LW/ticks"; echo 100000 > "$LW/now"; PATH="$LW/bin:$PATH" LH_LOCKF="$LW/lock" LH_LOCK_TRIES=3 bash -c ". \"\$LIB/linehold.sh\"; lh_log() { echo \"log \$*\"; }; lh_lock; echo got")/$(cat "$LW/ticks")" \
+    "log mwan3 lock still busy after 3 s, going ahead
+got/2"
+printf '#!/bin/bash\nexit 0\n' > "$LW/bin/flock"
+check "line hold: the watcher keeps none of the caller's open files (no inherited lock)" \
+    "$(awk '/^lh_spawn\(\)/, /^}/' "$LIB/linehold.sh" | grep -c '3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 1000>&- &')" 1
+
 check "line hold: mwan3.user asks it before anything that may exit" \
     "$(awk '/linehold.sh event/ && !a { a = NR } /exit 0/ && !e { e = NR } END { print (a && a < e) ? "first" : "too late" }' "$PKG/etc/mwan3.user")" first
 check "line hold: no 'wan1 is back' message while the line is held" \
