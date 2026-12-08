@@ -77,8 +77,6 @@ mwan3_mode() {
 . /usr/lib/mwadmin/node.sh
 # WPS push button for the main Wi-Fi (/wifi/wps, /wifi/wps/start).
 . /usr/lib/mwadmin/wps.sh
-# Tailscale: install, sign in, share the home network, exit node (/tailscale).
-. /usr/lib/mwadmin/tailscale.sh
 
 # A value for a shell file that is sourced: single-quoted, so nothing in it (a Wi-Fi password) is ever run.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
@@ -2863,14 +2861,6 @@ api_dispatch() {
         /drives/eject:POST)       api_drives_eject ;;
         /drives/password:POST)    api_drives_password ;;
         /drives/forget:POST)      api_drives_forget ;;
-        /tailscale:GET)           api_tailscale_get ;;
-        /tailscale/install:POST)  api_tailscale_install ;;
-        /tailscale/remove:POST)   api_tailscale_remove ;;
-        /tailscale/up:POST)       api_tailscale_up ;;
-        /tailscale/down:POST)     api_tailscale_down ;;
-        /tailscale/logout:POST)   api_tailscale_logout ;;
-        /tailscale/settings:POST) api_tailscale_settings ;;
-        /tailscale/exitnode:POST) api_tailscale_exitnode ;;
         /exempt:GET)              api_exempt_get ;;
         /exempt/add:POST)         api_exempt_add ;;
         /exempt/del:POST)         api_exempt_del ;;

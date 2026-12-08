@@ -278,7 +278,7 @@ EOF
             printf '\toplocks = yes\n'
             printf '\thide dot files = yes\n'
             # Mac and Windows housekeeping, not anybody's files; and .baytaar-system, the router's own programs on the
-            # drive (Tailscale, Dec 7 2026): nobody on the share may see, open, change or delete them
+            # drive (Dec 7 2026): nobody on the share may see, open, change or delete them
             printf '\tveto files = /.baytaar-system/.DS_Store/.Trashes/.Spotlight-V100/.fseventsd/.TemporaryItems/.DocumentRevisions-V100/.journal/.journal_info_block/.com.apple.timemachine.donotpresent/$RECYCLE.BIN/System Volume Information/\n'
         } >> "$out.shares"
         any=1

@@ -251,7 +251,6 @@ function pollStatus() {
   api('/status').then(function (s) {
     var badge = $('#mode-badge');
     badge.textContent = modeName(s.mode);
-    var tsNav = $('a[href="#/tailscale"]'); if (tsNav) tsNav.hidden = !!s.mode && s.mode !== 'router';   // Mode 1 only
     badge.className = 'mode-badge ' + ((s.mode === 'ap' || s.mode === 'node') ? 'ap' : 'router');
 
     var chip = $('#active-wan-chip'), lbl = $('#active-wan-label');
@@ -854,7 +853,7 @@ function renderStatusInto(s) {
 
 /* What uses the memory: read once when the Memory tile is clicked (or Refresh), never in the background. */
 var MEM_NAMES = {
-  tailscaled: 'Tailscale', mwadmin: 'This panel', uhttpd: 'Web server (panel)', sh: 'Router scripts', sleep: 'Router scripts (waiting)',
+  mwadmin: 'This panel', uhttpd: 'Web server (panel)', sh: 'Router scripts', sleep: 'Router scripts (waiting)',
   dnsmasq: 'DNS and address assignment', hostapd: 'Wi-Fi', wpa_supplicant: 'Wi-Fi (mesh / uplink)', netifd: 'Network manager',
   mwan3rtmon: 'Line switching (routes)', mwan3track: 'Line checks', odhcpd: 'IPv6 addresses', rpcd: 'System calls (ubus)',
   ubusd: 'System bus', procd: 'Service manager', logd: 'System log', dropbear: 'SSH', dbclient: 'Website tunnel (SSH)',
@@ -2139,202 +2138,6 @@ views.firewall = function () {
     };
   }).catch(function (e) { toast(e.message, 'error'); });
 };
-
-/* ======================= Tailscale (tailscale.sh) ======================= */
-
-var tsTimer = null, tsBusyUntil = 0;
-var TS_ADMIN = 'https://login.tailscale.com/admin/machines';
-
-views.tailscale = function () {
-  page('Tailscale',
-    'Reach your home network from anywhere &mdash; this panel, the USB drive, any device at home &mdash; and use your home ' +
-    'internet on public Wi-Fi, without opening anything to the internet. Put the Tailscale app on your phone or laptop and ' +
-    'sign in there with the same account as this router.',
-    '<div id="ts-box"><div class="empty"><span class="spinner"></span></div></div>');
-  loadTs();
-};
-
-function tsBusy() { tsBusyUntil = Date.now() + 180000; }
-
-function loadTs() {
-  var box = $('#ts-box'); if (!box) return;
-  clearTimeout(tsTimer);
-  api('/tailscale').then(function (t) {
-    if (!document.body.contains(box)) return;
-    box.innerHTML = tsHtml(t);
-    tsWire(t, box);
-    // follow along while something is changing: installing, starting, waiting for the sign-in
-    var settled = t.running && (t.state === 'Running' || t.state === 'Stopped' || (t.state === 'NeedsLogin' && !t.auth_url));
-    if (t.installing || t.auth_url || (!settled && Date.now() < tsBusyUntil)) tsTimer = setTimeout(loadTs, 4000);
-  }).catch(function (e) { box.innerHTML = '<div class="alert alert-error">' + esc(e.message) + '</div>'; });
-}
-
-function tsCard(title, hint, body) {
-  return '<div class="card"><div class="card-head"><div><h3>' + title + '</h3>' + (hint ? '<p class="hint" style="margin:4px 0 0">' + hint + '</p>' : '') +
-    '</div></div><div class="card-body">' + body + '</div></div>';
-}
-
-function tsHtml(t) {
-  if (!t.allowed) {
-    return tsCard('Only in Mode 1',
-      '', '<p class="hint" style="margin:0">Tailscale is available when this router is the main router (Mode 1). ' +
-      'In the other modes it stays off.</p>');
-  }
-  if (!t.installed) {
-    return tsCard('Install Tailscale',
-      'Tailscale needs 33 MB. It runs from the router&rsquo;s extra flash where this router has it, else from a hidden folder on the USB drive ' +
-      '(or from memory when there is neither). Its files are checked before every start. Your sign-in stays on the router.',
-      (t.installing ? '<div id="ts-job"></div>' :
-        (t.space ? '<p class="hint" style="margin-top:0">It will run from the ' + esc(t.space) + '.</p>' +
-          '<button class="btn btn-primary" id="ts-install">Install Tailscale</button>'
-          : '<div class="alert alert-warn">Not enough room. Plug a USB drive with at least 70 MB free into the router, then come back here.</div>')));
-  }
-  if (t.installing) return tsCard('Tailscale', '', '<div id="ts-job"></div>');
-  if (!t.running) {
-    return tsCard('Tailscale is not running', '',
-      '<p class="hint" style="margin-top:0">It starts by itself a little after the router starts, once the USB drive is ready.' +
-      (t.last ? ' Last message: <span class="mono">' + esc(t.last) + '</span>' : '') + '</p>' +
-      '<button class="btn btn-primary" id="ts-up">Start Tailscale</button> <button class="btn btn-ghost" id="ts-remove">Remove Tailscale</button>');
-  }
-  if (t.state === 'NeedsLogin' || t.state === 'NoState' || t.state === 'Starting' || !t.state) {
-    var body = t.auth_url
-      ? '<p style="margin-top:0">Open the sign-in page and sign in with the account you use in the Tailscale app. ' +
-        'This page updates by itself when you are done.</p>' +
-        '<a class="btn btn-primary" href="' + esc(t.auth_url) + '" target="_blank" rel="noopener">Open the sign-in page</a>'
-      : (t.state === 'NeedsLogin'
-        ? '<p class="hint" style="margin-top:0">This router is not signed in to a Tailscale account.</p>' +
-          '<button class="btn btn-primary" id="ts-up">Sign in</button>'
-        : '<p class="hint" style="margin-top:0"><span class="spinner"></span> Starting&hellip;</p>');
-    return tsCard('Sign in', '', body) +
-      tsCard('Remove', '', '<button class="btn btn-ghost" id="ts-remove">Remove Tailscale</button>');
-  }
-  if (t.state === 'NeedsMachineAuth') {
-    return tsCard('Waiting for approval',
-      'Your Tailscale account asks for new devices to be approved.',
-      '<a class="btn btn-primary" href="' + TS_ADMIN + '" target="_blank" rel="noopener">Open the Tailscale admin console</a>' +
-      '<p class="hint">Find <b>' + esc(t.name) + '</b> and press Approve. This page updates by itself.</p>');
-  }
-
-  var on = t.state === 'Running';
-  var exp = t.expiry && t.expiry.indexOf('0001') !== 0 ? new Date(t.expiry) : null;
-  var html = '';
-  if (!t.firewall_ok) {
-    html += '<div class="alert alert-warn"><strong>Tailscale is changing the firewall itself.</strong>That can stop the internet lines from switching over. ' +
-      'Press Turn on again to fix it.</div>';
-  }
-  html += tsCard('This router on Tailscale', '',
-    '<label class="switch"><input type="checkbox" id="ts-on"' + (on ? ' checked' : '') + '><span class="track"></span>' +
-      '<span>' + (on ? 'On: your devices on Tailscale can reach the home network' : 'Off') + '</span></label>' +
-    '<div class="tbl-wrap" style="margin-top:12px"><table><tbody>' +
-      '<tr><td>Account</td><td>' + esc(t.account || '—') + '</td></tr>' +
-      '<tr><td>Name</td><td>' + esc(t.name || '—') + (t.dns ? ' <span class="hint">(' + esc(t.dns) + ')</span>' : '') + '</td></tr>' +
-      '<tr><td>Tailscale address</td><td class="mono">' + esc(t.ip || '—') + '</td></tr>' +
-      '<tr><td>Runs from</td><td>' + esc(t.where ? 'the ' + t.where : '—') + '</td></tr>' +
-      '<tr><td>Sign-in valid until</td><td>' + (exp ? esc(exp.toLocaleDateString()) +
-        ' <span class="hint">&mdash; to never need to sign in again, open the <a href="' + TS_ADMIN + '" target="_blank" rel="noopener">admin console</a>, ' +
-        'press &hellip; next to ' + esc(t.name) + ' and choose Disable key expiry.</span>' : 'never expires') + '</td></tr>' +
-      '<tr><td>Version</td><td>' + esc(t.version || '—') + '</td></tr>' +
-    '</tbody></table></div>');
-
-  function approve(what) {
-    return '<p class="hint" style="margin:4px 0 10px 46px"><span class="badge warn">Waiting for approval</span> In the ' +
-      '<a href="' + TS_ADMIN + '" target="_blank" rel="noopener">admin console</a>, press &hellip; next to ' + esc(t.name) +
-      ', choose Edit route settings and tick ' + what + '.</p>';
-  }
-  html += tsCard('What this router offers', 'Saved straight away.',
-    '<label class="switch"><input type="checkbox" id="ts-share"' + (t.share ? ' checked' : '') + (on ? '' : ' disabled') + '><span class="track"></span>' +
-      '<span>Share the home network (<span class="mono">' + esc(t.lan) + '</span>): reach this panel, the USB drive, printers and cameras from anywhere</span></label>' +
-    (t.share && !t.share_ok ? approve('<span class="mono">' + esc(t.lan) + '</span>') : '') +
-    '<label class="switch" style="margin-top:10px"><input type="checkbox" id="ts-exit"' + (t.exit ? ' checked' : '') + (on && !t.exit_node ? '' : ' disabled') + '><span class="track"></span>' +
-      '<span>Exit node: on public Wi-Fi, send all of a phone&rsquo;s or laptop&rsquo;s internet through home</span></label>' +
-    (t.exit_node ? '<p class="hint" style="margin:4px 0 0 46px">Off while this router uses another device&rsquo;s exit node (below).</p>' : '') +
-    (t.exit && !t.exit_ok ? approve('Use as exit node') : ''));
-
-  var exits = (t.peers || []).filter(function (p) { return p.exit_offer || p.exit_in_use || p.ip === t.exit_node; });
-  var cur = exits.filter(function (p) { return p.ip === t.exit_node; })[0];
-  html += tsCard('Use an exit node',
-    'Send the whole home&rsquo;s internet out through another device on Tailscale, for example to appear to be where that device is. ' +
-    'The router tries it first and goes straight back to its own lines if no internet comes through. While it is in use, ' +
-    'the router checks every 5 seconds: if that device stops passing internet, the home goes back to its own lines within 30 seconds. ' +
-    'A device that did not work as an exit node is never used by this router again.',
-    (t.exit_node ? '<p style="margin-top:0"><span class="badge ' + (t.exit_node_online ? 'ok' : 'warn') + '">In use</span> ' +
-        esc(cur ? cur.name : t.exit_node) + (t.exit_node_online ? '' : ' &mdash; offline, going back to your own lines shortly') + '</p>' : '') +
-    (exits.length
-      ? '<div style="display:flex;flex-wrap:wrap;gap:6px">' +
-          '<button type="button" class="btn' + (t.exit_node ? ' btn-ghost' : ' btn-primary') + '" data-tsexit=""' + (on ? '' : ' disabled') + '>None (own lines)</button>' +
-          exits.map(function (p) {
-            var why = p.exit_failed ? 'It did not work as an exit node for this router before, so it is not used again'
-              : (p.at_home ? 'This device gets its internet through this router: using it would go round in a loop'
-              : (p.state === 'offline' ? 'Offline' : ''));
-            return '<button type="button" class="btn' + (p.ip === t.exit_node ? ' btn-primary' : ' btn-ghost') + '" data-tsexit="' + esc(p.ip) + '"' +
-              (why || !on ? ' disabled title="' + esc(why) + '"' : '') + '>' + esc(p.name) +
-              (p.exit_failed ? ' (did not work before)' : (p.at_home ? ' (behind this router)' : (p.state === 'offline' ? ' (offline)' : ''))) + '</button>';
-          }).join('') + '</div>'
-      : '<p class="hint" style="margin:0">No device on your Tailscale account offers an exit node yet. On a computer away from home, ' +
-        'choose <b>Run exit node</b> in the Tailscale menu (then allow it in the admin console).</p>'));
-
-  var lanIp = (location.hostname || '').match(/^[0-9.]+$/) ? location.hostname : '';
-  html += tsCard('How to use it', '',
-    '<ol style="margin:0;padding-left:20px;line-height:1.7">' +
-      '<li>Install the Tailscale app on your phone or laptop and sign in with <b>' + esc(t.account || 'the same account') + '</b>.</li>' +
-      '<li>Away from home, open this panel at <span class="mono">http://' + esc(t.share && lanIp ? lanIp : t.ip) + '</span>' +
-        (t.share && lanIp ? ' (or <span class="mono">http://' + esc(t.ip) + '</span>)' : '') + ', just like at home.</li>' +
-      (t.share ? '<li>Open the USB drive at <span class="mono">' + esc('\\\\' + (lanIp || t.ip)) + '</span> (Windows) or <span class="mono">smb://' + esc(lanIp || t.ip) + '</span> (Mac, phone).</li>' +
-        '<li>Any device at home (cameras, printers, a PC) works by its home address. On a laptop, turn on <b>Use Tailscale subnets</b> in the Tailscale menu.</li>' : '') +
-      (t.exit ? '<li>On public Wi-Fi: in the Tailscale app choose <b>Exit node &rarr; ' + esc(t.name) + '</b>. Turn it off again at home.</li>' : '') +
-    '</ol>');
-
-  var peers = t.peers || [];
-  html += tsCard('Your devices on Tailscale', peers.length ? '' : 'No other device is signed in to this account yet.',
-    peers.length ? '<div class="tbl-wrap"><table><thead><tr><th>Device</th><th>Address</th><th>System</th><th>Status</th></tr></thead><tbody>' +
-      peers.map(function (p) {
-        var st = p.state === 'offline'
-          ? '<span class="badge">offline</span>' + (p.seen ? ' <span class="hint">' + esc(p.seen) + '</span>' : '')
-          : '<span class="badge ok">' + (p.state === 'active' ? 'connected' : 'online') + '</span>' +
-            (p.via ? ' <span class="hint">' + (p.via === 'direct' ? 'direct' : 'through a relay') + '</span>' : '');
-        return '<tr><td>' + esc(p.name) + (p.exit_in_use ? ' <span class="badge ok">exit node in use</span>' : (p.exit_offer ? ' <span class="badge accent">exit node</span>' : '')) + '</td>' +
-          '<td class="mono">' + esc(p.ip) + '</td><td>' + esc(p.os) + '</td><td>' + st + '</td></tr>';
-      }).join('') + '</tbody></table></div>' : '');
-
-  html += tsCard('Account', '',
-    '<button class="btn btn-ghost" id="ts-logout">Sign out</button> <button class="btn btn-ghost" id="ts-remove">Remove Tailscale</button>');
-  return html;
-}
-
-function tsWire(t, box) {
-  var job = $('#ts-job', box);
-  if (job) watchJob(job, function () { setTimeout(loadTs, 1000); });
-  function act(path, body) {
-    tsBusy();
-    return post(path, body).then(done).then(function () { setTimeout(loadTs, 2500); }).catch(function (e) { fail(e); loadTs(); });
-  }
-  var b;
-  if ((b = $('#ts-install', box))) b.onclick = function () { this.disabled = true; act('/tailscale/install'); };
-  if ((b = $('#ts-up', box))) b.onclick = function () { this.disabled = true; act('/tailscale/up'); };
-  if ((b = $('#ts-on', box))) b.onchange = function () { act(this.checked ? '/tailscale/up' : '/tailscale/down'); };
-  $$('[data-tsexit]', box).forEach(function (el) {
-    el.onclick = function () {
-      $$('[data-tsexit]', box).forEach(function (x) { x.disabled = true; });
-      var ip = el.getAttribute('data-tsexit');
-      if (ip) toast('Trying it: a few seconds...', 'ok');
-      act('/tailscale/exitnode', { ip: ip });
-    };
-  });
-  ['ts-share', 'ts-exit'].forEach(function (id) {
-    var el = $('#' + id, box); if (!el) return;
-    el.onchange = function () {
-      act('/tailscale/settings', { share: $('#ts-share', box).checked ? 1 : 0, exit: $('#ts-exit', box).checked ? 1 : 0 });
-    };
-  });
-  if ((b = $('#ts-logout', box))) b.onclick = function () {
-    confirmModal('Sign out of Tailscale?', 'Your devices can no longer reach the home network through Tailscale until this router signs in again.', 'Sign out')
-      .then(function (ok) { if (ok) act('/tailscale/logout'); });
-  };
-  if ((b = $('#ts-remove', box))) b.onclick = function () {
-    confirmModal('Remove Tailscale?', 'This signs the router out, removes Tailscale and its sign-in from the router, and frees the space on the USB drive.', 'Remove')
-      .then(function (ok) { if (ok) act('/tailscale/remove'); });
-  };
-}
 
 /* ======================= Remote Access ======================= */
 

@@ -46,10 +46,6 @@ FILES = [
     ('etc/le-intermediates.pem', '/usr/lib/mwadmin/le-intermediates.pem', 0o644),
     # the router's WPS button also works with the Wi-Fi off (lib/wps.sh), ahead of the stock /etc/rc.wps/40-wps_ap
     ('etc/rc.wps-mwadmin', '/etc/rc.wps/30-mwadmin', 0o755),
-    # Tailscale start-up files: templates only, put in place by lib/tailscale.sh (install, and refresh after an update)
-    ('tailscale/tailscale.init', '/usr/lib/mwadmin/tailscale/tailscale.init', 0o755),
-    ('tailscale/tailscale.cli', '/usr/lib/mwadmin/tailscale/tailscale.cli', 0o755),
-    ('tailscale/99-tailscale.hotplug', '/usr/lib/mwadmin/tailscale/99-tailscale.hotplug', 0o644),
 ]
 for f in sorted(os.listdir(os.path.join(PKG, 'lib'))):
     if f.endswith('.sh'):

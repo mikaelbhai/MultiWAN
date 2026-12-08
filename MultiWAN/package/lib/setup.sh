@@ -83,8 +83,6 @@ sysctl -p /etc/sysctl.d/91-mwadmin-nlbwmon.conf >/dev/null 2>&1
 /etc/init.d/mwflash enable >/dev/null 2>&1
 /etc/init.d/mwflash start >/dev/null 2>&1
 [ -x /usr/sbin/ksmbd.mountd ] && sh /usr/lib/mwadmin/drive.sh boot >/dev/null 2>&1
-# Tailscale (when installed from the panel): newer start-up files from this software, and kept out of the firewall.
-[ -x /etc/init.d/tailscale ] && ( sh /usr/lib/mwadmin/tailscale.sh refresh ) >/dev/null 2>&1 </dev/null &
 # the short-lived site whitelist is gone; never-blocked devices replace it
 rm -f /etc/mwadmin/allowed_sites
 [ -f /etc/adblock/adblock.allowlist ] && sed -i '/^# mwadmin-allowed$/,$d' /etc/adblock/adblock.allowlist

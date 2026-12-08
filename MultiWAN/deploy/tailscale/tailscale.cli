@@ -1,4 +1,0 @@
-#!/bin/sh
-# tailscale command: the copy the service checked and runs (on the USB drive, or in memory). See /etc/init.d/tailscale.
-[ -x /tmp/tsbin/tailscale ] || { echo "Tailscale is not running: /etc/init.d/tailscale start" >&2; exit 1; }
-exec /tmp/tsbin/tailscale "$@"

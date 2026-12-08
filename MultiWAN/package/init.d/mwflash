@@ -3,7 +3,7 @@
 #
 # The Linksys EA8100 has 45 MB of flash ("syscfg", mtd10) that only the old Linksys firmware used; OpenWrt never reads
 # it. On Dec 7 2026, with the owner's OK, it was backed up whole to the USB drive (.baytaar-system/flash-backup, with
-# the commands to put it back) and formatted as UBI volume "flash" (35 MB, compressed: Tailscale takes 13 MB of it).
+# the commands to put it back) and formatted as UBI volume "flash" (35 MB, compressed).
 #
 # Only acts on a router where /etc/mwadmin/flash names the partition (only 67.1 so far); everywhere else it does
 # nothing. OpenWrt marks that partition read-only, so writing needs the mtd-rw module (kmod-mtd-rw) loaded with
